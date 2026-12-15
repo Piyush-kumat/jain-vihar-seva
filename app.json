@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "Jain Vihar Seva",
+    "slug": "jain-vihar-seva",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/splash.png",
+      "backgroundColor": "#7F1D1D",
+      "resizeMode": "contain"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "android": {
+      "package": "com.piyushkumat.jainviharseva",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#7F1D1D"
+      }
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.piyushkumat.jainviharseva"
+    },
+    "scheme": "jainviharseva"
+  }
+}
