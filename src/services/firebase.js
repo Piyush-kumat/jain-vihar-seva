@@ -1,7 +1,6 @@
 // Firebase integration point (Phase 2).
 //
-// MVP 1.0 runs fully offline in Demo Mode (local state + AsyncStorage) so the
-// Shrirampur pilot can be tested without any backend account.
+// This optional integration is inactive. The shared pilot runs on server/start.mjs.
 //
 // To go live with Firebase:
 //  1. Create a project at https://console.firebase.google.com
@@ -11,7 +10,7 @@
 //  5. Install:  npx expo install firebase
 //  6. Replace the local store (src/store/AppContext.js) calls with Firestore
 //     queries on the collections listed in README.md. Keep approval / role /
-//     Top-3 scoring in Cloud Functions - never trust the phone for those.
+//     attendance verification in Cloud Functions - never trust the phone for those.
 
 export const firebaseConfig = {
   apiKey: 'YOUR_API_KEY',
@@ -28,5 +27,5 @@ export const isFirebaseConfigured =
 export const FIREBASE_COLLECTIONS = [
   'users', 'sanghs', 'saints', 'vihars', 'routes', 'seva_events',
   'registrations', 'attendance', 'announcements', 'notifications',
-  'seva_records', 'recognitions', 'gallery', 'id_cards',
+  'seva_records', 'recognitions',
 ];

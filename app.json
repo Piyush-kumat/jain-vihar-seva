@@ -1,16 +1,11 @@
 {
   "expo": {
-    "name": "Jain Vihar Seva",
+    "name": "VRHub",
     "slug": "jain-vihar-seva",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",
-    "splash": {
-      "image": "./assets/splash.png",
-      "backgroundColor": "#7F1D1D",
-      "resizeMode": "contain"
-    },
     "assetBundlePatterns": [
       "**/*"
     ],
@@ -18,13 +13,19 @@
       "package": "com.piyushkumat.jainviharseva",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#7F1D1D"
+        "backgroundColor": "#fff8e0"
       }
     },
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.piyushkumat.jainviharseva"
     },
-    "scheme": "jainviharseva"
+    "scheme": "jainviharseva",
+    "plugins": [
+      "expo-secure-store",
+      "expo-font",
+      "@react-native-community/datetimepicker"
+    ],
+    "backgroundColor": "#fff8e0"
   }
 }

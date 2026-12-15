@@ -1,178 +1,320 @@
-import React, { useState } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
-import { COLORS, POINTS, formatDate } from '../theme';
+import React, { useMemo, useState } from 'react';
+import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { COLORS, FONTS, ROLES, formatDate, formatMonth, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
-import { Avatar, Badge, EmptyState } from '../components/ui';
+import { Avatar } from '../components/ui';
+import { Page } from '../components/Accessible';
+
+const PRIMARY_DEEP = COLORS.primaryDeep;
 
 // Screen 5 + Module 10 - Sevak Recognition / Top 3
-export function Top3Screen({ goBack, fromTab }) {
-  const { leaderboard, currentUser } = useApp();
-  const [period, setPeriod] = useState('overall'); // ranking is computed live from verified attendance
-  const top3 = leaderboard.slice(0, 3);
-  const rest = leaderboard.slice(3);
-  const medals = ['🥇', '🥈', '🥉'];
-  const podiumHeights = [86, 64, 48];
+export function Top3Screen() {
+  const { state, currentUser, t, tp } = useApp();
+  const [period, setPeriod] = useState('monthly');
+  const today = todayISO();
+  const prefix = today.slice(0, period === 'monthly' ? 7 : 4);
+  const leaderboard = useMemo(() => {
+    const days = new Map();
+    for (const record of state.attendance) {
+      if (!record.verified || !record.date.startsWith(prefix)) continue;
+      if (!days.has(record.userId)) days.set(record.userId, new Set());
+      days.get(record.userId).add(record.date);
+    }
+    const roles = [ROLES.SEVAK, ROLES.SANGH_COORDINATOR, ROLES.CITY_COORDINATOR];
+    return state.users
+      .filter(user => roles.includes(user.role) && days.has(user.id))
+      .map(user => ({ user, attendanceCount: days.get(user.id).size }))
+      .sort((a, b) => b.attendanceCount - a.attendanceCount)
+      .map((entry, index) => ({ ...entry, rank: index + 1 }));
+  }, [state.attendance, state.users, prefix]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      {!fromTab && <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>}
-      <Text style={styles.h1}>🏆 Top 3 Sevaks</Text>
-      <Text style={styles.sub}>Monthly & annual recognition based on verified seva — contribution, punctuality and consistency, not just hours or distance.</Text>
+    <Page title={t('top3_title')}>
+      <Text style={styles.intro}>{t('top3_intro')}</Text>
 
       <View style={styles.tabs}>
-        {['overall', 'monthly', 'annual'].map((p) => (
-          <TouchableOpacity key={p} style={[styles.tab, period === p && styles.tabActive]} onPress={() => setPeriod(p)}>
-            <Text style={[styles.tabText, period === p && { color: '#fff' }]}>{p === 'overall' ? 'Overall' : p === 'monthly' ? 'This Month' : 'This Year'}</Text>
+        {['monthly', 'annual'].map((p) => (
+          <TouchableOpacity
+            key={p}
+            accessibilityRole="tab"
+            accessibilityLabel={p === 'monthly' ? t('this_month') : t('this_year')}
+            accessibilityState={{ selected: period === p }}
+            style={[styles.tab, period === p && styles.tabActive]}
+            onPress={() => setPeriod(p)}
+          >
+            <Text style={[styles.tabText, period === p && styles.tabTextActive]}>
+              {p === 'monthly' ? t('this_month') : t('this_year')}
+            </Text>
           </TouchableOpacity>
         ))}
       </View>
 
-      {top3.length === 0 || top3.every(t => t.points === 0) ? (
-        <EmptyState title="Recognition begins with your first seva" body="Top 3 is calculated from verified attendance. Register for a Vihar and check in to appear here." />
+      {leaderboard.length === 0 ? (
+        <View style={styles.card}>
+          <View style={styles.emptyIcon}>
+            <Ionicons name="trophy-outline" size={44} color={PRIMARY_DEEP} />
+          </View>
+          <Text style={styles.emptyTitle}>{t('top3_empty_title')}</Text>
+          <Text style={styles.emptyBody}>{t('top3_empty_body')}</Text>
+        </View>
       ) : (
         <>
-          {/* Podium */}
-          <View style={styles.podiumRow}>
-            {[top3[1], top3[0], top3[2]].map((entry, idx) => {
-              if (!entry) return <View key={idx} style={{ flex: 1 }} />;
-              const rank = entry.rank;
-              const order = rank === 1 ? 0 : rank === 2 ? -1 : 1; // visual order handled by array above
-              return (
-                <View key={entry.user.id} style={styles.podiumCol}>
-                  {entry.user.id === currentUser?.id && <Badge text="You" color="#fff" bg={COLORS.saffron} />}
-                  <Text style={{ fontSize: 26, marginTop: 4 }}>{medals[rank - 1]}</Text>
-                  <Avatar name={entry.user.name} size={rank === 1 ? 62 : 50} color={rank === 1 ? COLORS.gold : COLORS.muted} />
-                  <Text style={styles.podiumName} numberOfLines={1}>{entry.user.name.split(' ')[0]}</Text>
-                  <Text style={styles.podiumMeta}>{entry.user.city}</Text>
-                  <Text style={styles.podiumPts}>{entry.points} pts</Text>
-                  <View style={[styles.podiumBar, { height: podiumHeights[rank - 1], backgroundColor: rank === 1 ? COLORS.gold : rank === 2 ? '#C0C0C0' : '#CD7F32' }]}>
-                    <Text style={styles.podiumRank}>{rank}</Text>
+          <Text style={styles.sectionTitle}>{t('rankings_title')}</Text>
+          {leaderboard.map((entry) => {
+            const isTop3 = entry.rank <= 3;
+            const isYou = entry.user.id === currentUser?.id;
+            return (
+              <View
+                key={entry.user.id}
+                style={[styles.card, styles.rowCard, isYou && styles.youCard]}
+                accessible
+                accessibilityLabel={tp('rank_a11y', entry.attendanceCount, { rank: entry.rank, name: entry.user.name, you: isYou ? t('you_a11y_suffix') : '' })}
+              >
+                <View style={[styles.rankBadge, isTop3 && styles.rankBadgeTop]}>
+                  <Text style={[styles.rankText, !isTop3 && styles.rankTextOther]}>{entry.rank}</Text>
+                </View>
+                <View style={styles.rowText}>
+                  <Text style={styles.rowTitle}>
+                    {entry.user.name}
+                    {isYou ? ` ${t('you_paren')}` : ''}
+                  </Text>
+                  <Text style={styles.meta}>{entry.user.city}</Text>
+                  <View style={styles.verifiedRow}>
+                    <Ionicons name="checkmark-circle" size={20} color={COLORS.green} />
+                    <Text style={styles.verifiedText}>{tp('verified_days', entry.attendanceCount)}</Text>
                   </View>
                 </View>
-              );
-            })}
-          </View>
-
-          <View style={styles.criteria}>
-            <Text style={styles.criteriaH}>How points are earned (transparent)</Text>
-            <Text style={styles.criteriaT}>✅ Verified attendance day: {POINTS.ATTENDANCE} points{'\n'}⏰ Punctual arrival bonus: +{POINTS.PUNCTUAL_BONUS} points{'\n'}📅 Consistency = your total verified days{'\n'}🥇🥈🥉 Certificates are issued monthly & annually from this verified list.</Text>
-          </View>
-
-          <Text style={styles.section}>Leaderboard</Text>
-          {leaderboard.map((e) => (
-            <View key={e.user.id} style={[styles.rowCard, entryHighlight(e, currentUser)]}>
-              <Text style={styles.rankNum}>{e.rank <= 3 ? medals[e.rank - 1] : `#${e.rank}`}</Text>
-              <Avatar name={e.user.name} size={42} color={e.rank === 1 ? COLORS.gold : COLORS.maroon} />
-              <View style={{ flex: 1, marginLeft: 12 }}>
-                <Text style={styles.rowTitle}>{e.user.name} {e.user.id === currentUser?.id ? '(You)' : ''}</Text>
-                <Text style={styles.meta}>{e.user.city} • {e.attendanceCount} verified days • {e.punctualCount} punctual</Text>
               </View>
-              <Badge text={`${e.points} pts`} color={COLORS.maroon} bg={COLORS.amberBg} />
-            </View>
-          ))}
+            );
+          })}
         </>
       )}
-    </ScrollView>
+    </Page>
   );
 }
 
-function entryHighlight(e, currentUser) {
-  return e.user.id === currentUser?.id ? { borderColor: COLORS.gold, backgroundColor: '#FFFBEB' } : {};
-}
-
 // Module 9 - Seva History
-export function HistoryScreen({ goBack, navigate }) {
-  const { state, currentUser, userById } = useApp();
-  const mine = state.attendance.filter(a => a.userId === currentUser.id).sort((a, b) => b.date.localeCompare(a.date));
-  const all = [...state.attendance].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15);
+export function HistoryScreen({ goBack }) {
+  const { state, currentUser, userById, t, language } = useApp();
+  const mine = state.attendance.filter(a => a.verified && a.userId === currentUser.id).sort((a, b) => b.date.localeCompare(a.date));
+  const all = state.attendance.filter(a => a.verified).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>
-      <Text style={styles.h1}>Seva History</Text>
-      <Text style={styles.sub}>Your verified seva journey. Only coordinator-verified attendance appears here.</Text>
+    <Page title={t('history_title')} goBack={goBack}>
+      <Text style={styles.intro}>{t('history_intro')}</Text>
 
-      <Text style={styles.section}>My Verified Records ({mine.length} days)</Text>
-      {mine.length === 0 && <EmptyState title="No seva recorded yet" body="Your verified attendance will build your seva history and count toward Top 3 recognition." />}
+      <Text style={styles.sectionTitle}>{t('my_attendance_title', { count: mine.length })}</Text>
+      {mine.length === 0 && (
+        <View style={styles.card}>
+          <View style={styles.emptyIcon}>
+            <Ionicons name="calendar-outline" size={44} color={PRIMARY_DEEP} />
+          </View>
+          <Text style={styles.emptyTitle}>{t('no_seva_yet_title')}</Text>
+          <Text style={styles.emptyBody}>{t('no_seva_yet_body')}</Text>
+        </View>
+      )}
       {mine.map((a) => {
         const v = state.vihars.find(x => x.id === a.viharId);
         return (
-          <View key={a.id} style={styles.rowCard}>
-            <View style={styles.dateBox}><Text style={styles.dateDay}>{a.date.slice(8, 10)}</Text><Text style={styles.dateMon}>{formatDate(a.date).split(' ')[1]}</Text></View>
-            <View style={{ flex: 1, marginLeft: 12 }}>
-              <Text style={styles.rowTitle}>{v ? v.title : a.viharId}</Text>
-              <Text style={styles.meta}>{formatDate(a.date)} {a.punctual ? '• Punctual arrival ✓' : ''} • Verified ✓</Text>
+          <View key={a.id} style={[styles.card, styles.rowCard]}>
+            <View style={styles.dateBox}>
+              <Text style={styles.dateDay}>{a.date.slice(8, 10)}</Text>
+              <Text style={styles.dateMon}>{formatMonth(a.date, language)}</Text>
             </View>
-            <Badge text="+12 pts" color={COLORS.green} bg={COLORS.greenBg} />
+            <View style={styles.rowText}>
+              <Text style={styles.rowTitle}>{v ? v.title : a.viharId}</Text>
+              <Text style={styles.meta}>{formatDate(a.date, language)}</Text>
+              <View style={styles.verifiedRow}>
+                <Ionicons name="checkmark-circle" size={20} color={COLORS.green} />
+                <Text style={styles.verifiedText}>{t('verified_word')}</Text>
+                {a.punctual && (
+                  <>
+                    <Ionicons name="time-outline" size={20} color={COLORS.muted} />
+                    <Text style={styles.meta}>{t('punctual_word')}</Text>
+                  </>
+                )}
+              </View>
+            </View>
           </View>
         );
       })}
 
-      <Text style={styles.section}>Recent Community Seva</Text>
+      <Text style={styles.sectionTitle}>{t('recent_community_title')}</Text>
       {all.map((a) => (
-        <View key={a.id} style={styles.rowCard}>
-          <Avatar name={userById(a.userId)?.name} size={38} color={COLORS.saffron} />
-          <View style={{ flex: 1, marginLeft: 12 }}>
+        <View key={a.id} style={[styles.card, styles.rowCard]}>
+          <Avatar name={userById(a.userId)?.name} size={52} color={PRIMARY_DEEP} />
+          <View style={styles.rowText}>
             <Text style={styles.rowTitle}>{userById(a.userId)?.name || a.userId}</Text>
-            <Text style={styles.meta}>{formatDate(a.date)} • {state.vihars.find(x => x.id === a.viharId)?.title || a.viharId}</Text>
+            <Text style={styles.meta}>
+              {formatDate(a.date, language)} • {state.vihars.find(x => x.id === a.viharId)?.title || a.viharId}
+            </Text>
           </View>
-          <Text style={{ fontSize: 18 }}>✅</Text>
+          <Ionicons name="checkmark-circle" size={28} color={COLORS.green} />
         </View>
       ))}
-    </ScrollView>
+    </Page>
   );
 }
 
-// Module 11 - Gallery
-export function GalleryScreen({ goBack }) {
-  const { state } = useApp();
-  return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>
-      <Text style={styles.h1}>Vihar Gallery</Text>
-      <Text style={styles.sub}>Approved photographs from Vihar Seva. Photos are uploaded by coordinators and verified before publishing (Firebase Storage in Phase 2).</Text>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-        {state.gallery.map((g) => (
-          <View key={g.id} style={[styles.tile, { backgroundColor: g.color }]}>
-            <Text style={{ fontSize: 42 }}>{g.emoji}</Text>
-            <Text style={styles.tileTitle}>{g.title}</Text>
-            <Text style={styles.tileMeta}>{g.city} • {formatDate(g.date)}</Text>
-          </View>
-        ))}
-      </View>
-      <Text style={styles.note}>📸 In the live version, coordinators upload photos from the Admin Panel and they appear here after approval.</Text>
-    </ScrollView>
-  );
-}
-
+// Mistral: cream page (Page header), white 12px panels on beige-deep hairlines,
+// 8px controls/tiles, orange-deep selected actions, sunshine top-rank badge,
+// Newsreader display over Inter body. Sizes/touch targets unchanged.
 const styles = StyleSheet.create({
-  back: { color: COLORS.maroon, fontWeight: '800', marginBottom: 8, fontSize: 15 },
-  h1: { fontSize: 24, fontWeight: '900', color: COLORS.ink },
-  sub: { fontSize: 13, color: COLORS.muted, marginTop: 6, lineHeight: 19, marginBottom: 14 },
-  section: { fontSize: 16, fontWeight: '900', color: COLORS.ink, marginTop: 18, marginBottom: 10 },
-  meta: { fontSize: 12, color: COLORS.muted, marginTop: 3 },
-  tabs: { flexDirection: 'row', backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.border, borderRadius: 14, padding: 4, marginBottom: 18 },
-  tab: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
-  tabActive: { backgroundColor: COLORS.maroon },
-  tabText: { fontWeight: '800', color: COLORS.muted, fontSize: 13 },
-  podiumRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'center', marginTop: 6 },
-  podiumCol: { flex: 1, alignItems: 'center', paddingHorizontal: 4 },
-  podiumName: { fontWeight: '900', color: COLORS.ink, marginTop: 8, fontSize: 14 },
-  podiumMeta: { fontSize: 11, color: COLORS.muted },
-  podiumPts: { fontWeight: '900', color: COLORS.maroon, marginTop: 2 },
-  podiumBar: { width: '100%', borderTopLeftRadius: 10, borderTopRightRadius: 10, marginTop: 10, alignItems: 'center', justifyContent: 'flex-start', paddingTop: 8 },
-  podiumRank: { color: '#fff', fontWeight: '900', fontSize: 20 },
-  criteria: { backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.border, borderRadius: 16, padding: 16, marginTop: 16 },
-  criteriaH: { fontWeight: '900', color: COLORS.ink, marginBottom: 8 },
-  criteriaT: { fontSize: 13, color: COLORS.muted, lineHeight: 20 },
-  rowCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.border, borderRadius: 16, padding: 12, marginBottom: 10 },
-  rowTitle: { fontSize: 15, fontWeight: '800', color: COLORS.ink },
-  rankNum: { width: 36, textAlign: 'center', fontWeight: '900', color: COLORS.maroon, fontSize: 15 },
-  dateBox: { width: 52, height: 52, borderRadius: 12, backgroundColor: COLORS.maroon, alignItems: 'center', justifyContent: 'center' },
-  dateDay: { color: '#fff', fontWeight: '900', fontSize: 17 },
-  dateMon: { color: '#FDE68A', fontSize: 10, fontWeight: '800' },
-  tile: { width: '48%', borderRadius: 18, padding: 16, marginBottom: 12, minHeight: 130, justifyContent: 'center' },
-  tileTitle: { color: '#fff', fontWeight: '900', fontSize: 14, marginTop: 10 },
-  tileMeta: { color: 'rgba(255,255,255,0.85)', fontSize: 11, marginTop: 3 },
-  note: { fontSize: 12, color: COLORS.muted, marginTop: 10, lineHeight: 18 },
+  intro: {
+    fontFamily: FONTS.regular,
+    fontSize: 18,
+    lineHeight: 26,
+    color: COLORS.muted,
+  },
+  sectionTitle: {
+    fontFamily: FONTS.display,
+    fontSize: 22,
+    lineHeight: 27,
+    color: COLORS.ink,
+    marginTop: 18,
+  },
+  card: {
+    backgroundColor: COLORS.card,
+    borderRadius: 12,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  rowCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  rowText: {
+    flex: 1,
+    minWidth: 0,
+    marginLeft: 12,
+  },
+  rowTitle: {
+    fontFamily: FONTS.bold,
+    fontSize: 18,
+    lineHeight: 25,
+    color: COLORS.ink,
+  },
+  meta: {
+    fontFamily: FONTS.regular,
+    fontSize: 16,
+    lineHeight: 22,
+    color: COLORS.muted,
+    marginTop: 3,
+  },
+  verifiedRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 6,
+  },
+  verifiedText: {
+    fontFamily: FONTS.bold,
+    fontSize: 16,
+    lineHeight: 22,
+    color: COLORS.green,
+  },
+  youCard: {
+    borderColor: COLORS.green,
+    borderWidth: 2,
+  },
+  tabs: {
+    flexDirection: 'row',
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 6,
+    gap: 6,
+  },
+  tab: {
+    flex: 1,
+    minHeight: 56,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+  },
+  tabActive: {
+    backgroundColor: PRIMARY_DEEP,
+  },
+  tabText: {
+    fontFamily: FONTS.bold,
+    fontSize: 18,
+    lineHeight: 24,
+    color: COLORS.ink,
+    textAlign: 'center',
+  },
+  tabTextActive: {
+    color: '#FFFFFF',
+  },
+  rankBadge: {
+    width: 56,
+    minHeight: 56,
+    borderRadius: 28,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 4,
+  },
+  rankBadgeTop: {
+    backgroundColor: COLORS.sunshine,
+    borderColor: COLORS.sunshine,
+  },
+  rankText: {
+    fontFamily: FONTS.bold,
+    fontSize: 22,
+    lineHeight: 27,
+    color: COLORS.ink,
+  },
+  rankTextOther: {
+    color: PRIMARY_DEEP,
+  },
+  dateBox: {
+    width: 64,
+    minHeight: 64,
+    borderRadius: 8,
+    backgroundColor: PRIMARY_DEEP,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+  },
+  dateDay: {
+    fontFamily: FONTS.display,
+    color: '#FFFFFF',
+    fontSize: 22,
+    lineHeight: 27,
+  },
+  dateMon: {
+    fontFamily: FONTS.bold,
+    color: COLORS.creamDeep,
+    fontSize: 16,
+    lineHeight: 20,
+    letterSpacing: 0.8,
+    textTransform: 'uppercase',
+  },
+  emptyIcon: {
+    alignItems: 'center',
+  },
+  emptyTitle: {
+    fontFamily: FONTS.display,
+    fontSize: 22,
+    lineHeight: 29,
+    color: COLORS.ink,
+    textAlign: 'center',
+  },
+  emptyBody: {
+    fontFamily: FONTS.regular,
+    fontSize: 18,
+    lineHeight: 26,
+    color: COLORS.muted,
+    textAlign: 'center',
+    marginTop: 8,
+  },
 });
