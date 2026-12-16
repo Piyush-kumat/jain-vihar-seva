@@ -49,7 +49,7 @@ export function ViharListScreen({ navigate }) {
 
 // Screen 3 - Vihar Details
 export function ViharDetailScreen({ viharId, navigate, goBack }) {
-  const { state, currentUser, userById, sanghById, registerForVihar, isRegistered, markAttendance } = useApp();
+  const { state, currentUser, userById, sanghById, registerForVihar, isRegistered, markAttendance, deleteVihar, setViharApproval } = useApp();
   const v = state.vihars.find((x) => x.id === viharId);
   const [msg, setMsg] = useState('');
   if (!v) return <View style={{ flex: 1, backgroundColor: COLORS.creamLight }}><EmptyState title="Vihar not found" /></View>;
@@ -68,6 +68,65 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
   const doCheckin = () => {
     const res = markAttendance(v.id, currentUser.id, true);
     setMsg(res.ok ? '✅ Attendance verified for today. +12 seva points (10 + punctuality 2).' : res.error);
+  };
+
+  const doApprove = () => {
+    Alert.alert(
+      'Approve Vihar',
+      `Approve "${v.title}" for public registration?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Approve',
+          onPress: () => {
+            setViharApproval(v.id, 'approved');
+            setMsg('✅ Vihar approved and published!');
+          },
+        },
+      ]
+    );
+  };
+
+  const doReject = () => {
+    Alert.alert(
+      'Reject Vihar',
+      `Reject "${v.title}"? This can be changed later.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Reject',
+          style: 'destructive',
+          onPress: () => {
+            setViharApproval(v.id, 'rejected');
+            setMsg('⚠️ Vihar rejected.');
+          },
+        },
+      ]
+    );
+  };
+
+  const doDelete = () => {
+    Alert.alert(
+      'Delete Vihar',
+      `Permanently delete "${v.title}"? This will remove all registrations and attendance records. This cannot be undone.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete',
+          style: 'destructive',
+          onPress: () => {
+            const res = deleteVihar(v.id);
+            if (res.ok) {
+              Alert.alert('Deleted', 'Vihar deleted successfully', [
+                { text: 'OK', onPress: goBack },
+              ]);
+            } else {
+              setMsg(res.error || 'Failed to delete');
+            }
+          },
+        },
+      ]
+    );
   };
 
   return (
@@ -156,6 +215,40 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
         )}
         <View style={{ height: 10 }} />
         <SecondaryButton title="View My Digital Sevak ID" onPress={() => navigate('idcard')} style={styles.actionBtn} />
+        
+        {canManageVihar(currentUser?.role) && (
+          <>
+            <View style={{ height: 16 }} />
+            <Text style={[styles.cardH, { marginBottom: 8 }]}>🛡️ Admin Controls</Text>
+            {v.approvalStatus === 'pending' && (
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <View style={{ flex: 1 }}>
+                  <PrimaryButton title="✓ Approve" onPress={doApprove} style={styles.actionBtn} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <SecondaryButton title="✕ Reject" onPress={doReject} style={[styles.actionBtn, { borderColor: '#d32f2f' }]} />
+                </View>
+              </View>
+            )}
+            <View style={{ height: 8 }} />
+            <TouchableOpacity
+              onPress={doDelete}
+              style={{
+                padding: 14,
+                borderRadius: 8,
+                borderWidth: 1.5,
+                borderColor: '#d32f2f',
+                backgroundColor: '#ffebee',
+              }}
+              accessibilityRole="button"
+              accessibilityLabel="Delete Vihar"
+            >
+              <Text style={{ fontFamily: FONTS.semibold, fontSize: 15, color: '#d32f2f', textAlign: 'center' }}>
+                🗑️ Delete Vihar
+              </Text>
+            </TouchableOpacity>
+          </>
+        )}
       </View>
     </ScrollView>
   );

@@ -140,6 +140,25 @@ export function AppProvider({ children }) {
     setState(next);
   };
 
+  const deleteVihar = (viharId) => {
+    const s = stateRef.current;
+    const v = s.vihars.find((x) => x.id === viharId);
+    if (!v) return { ok: false, error: 'Vihar not found' };
+    
+    // Remove related registrations and attendance
+    const next = audit(
+      {
+        ...s,
+        vihars: s.vihars.filter((x) => x.id !== viharId),
+        registrations: s.registrations.filter((r) => r.viharId !== viharId),
+        attendance: s.attendance.filter((a) => a.viharId !== viharId),
+      },
+      `Vihar deleted: ${v.title}`
+    );
+    setState(next);
+    return { ok: true };
+  };
+
   // ---------- Registration (unique per user+vihar) ----------
   const registerForVihar = (viharId, userId) => {
     const s = stateRef.current;
@@ -226,7 +245,7 @@ export function AppProvider({ children }) {
     state, currentUser, loaded,
     userById, sanghById,
     loginWithMobile, registerSevak, logout,
-    createVihar, setViharApproval,
+    createVihar, setViharApproval, deleteVihar,
     registerForVihar, isRegistered, sevaksForVihar,
     markAttendance, addAnnouncement, setUserStatus, resetDemoData,
     pointsForUser, leaderboard,
