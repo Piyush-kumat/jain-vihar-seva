@@ -104,8 +104,19 @@ export function AppProvider({ children }) {
       createdBy,
       distanceKm: Number(data.distanceKm) || 0,
       schedule: data.schedule || '',
+      meetingPeriod: data.meetingPeriod || '',
+      meetingTime: data.meetingTime || '',
+      startCoordinates: data.startCoordinates || null,
+      destinationCoordinates: data.destinationCoordinates || null,
       routeNote: 'Approved route shared with registered Sevaks only.',
-      routeSegments: [{ day: 1, from: data.startCity.trim(), to: data.destination.trim(), km: Number(data.distanceKm) || 0 }],
+      routeSegments: [{
+        day: 1,
+        from: data.startCity.trim(),
+        to: data.destination.trim(),
+        fromCoordinates: data.startCoordinates || null,
+        toCoordinates: data.destinationCoordinates || null,
+        km: Number(data.distanceKm) || 0,
+      }],
     };
     const next = audit(
       { ...s, vihars: [vihar, ...s.vihars], counters: { ...s.counters, vihar: n + 1 } },

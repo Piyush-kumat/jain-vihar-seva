@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, StyleSheet } from 'react-native';
 import QRCode from 'react-native-qrcode-svg';
-import { COLORS, canAdmin, formatDate, roleBadgeColor, todayISO } from '../theme';
+import { COLORS, FONTS, canAdmin, formatDate, roleBadgeColor, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
 import { Avatar, Badge, EmptyState, PrimaryButton, RoleBadge, StatusBadge } from '../components/ui';
 
@@ -12,8 +12,8 @@ export function DigitalIdScreen({ goBack, fromTab }) {
   const qrValue = `JVS|${currentUser.sevakId}|${currentUser.mobile}|${currentUser.name}|${currentUser.city}`;
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      {!fromTab && <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>}
+    <ScrollView style={{ flex: 1, backgroundColor: COLORS.creamLight }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
+      {!fromTab && <TouchableOpacity onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" hitSlop={8}><Text style={styles.back}>← Back</Text></TouchableOpacity>}
       <Text style={styles.h1}>Digital Sevak ID</Text>
       <Text style={styles.sub}>Show this QR at Vihar assembly for verified attendance.</Text>
 
@@ -24,16 +24,14 @@ export function DigitalIdScreen({ goBack, fromTab }) {
           <Text style={styles.idApp}>JAIN VIHAR SEVA</Text>
         </View>
         <View style={{ flexDirection: 'row', marginTop: 16 }}>
-          <View style={[styles.photo, { backgroundColor: roleBadgeColor(currentUser.role) }]}>
-            <Text style={{ color: '#fff', fontSize: 22, fontWeight: '900' }}>{currentUser.name.split(' ').map(w => w[0]).slice(0, 2).join('')}</Text>
-          </View>
+          <Avatar name={currentUser.name} size={72} color={roleBadgeColor(currentUser.role)} />
           <View style={{ flex: 1, marginLeft: 14 }}>
             <Text style={styles.idName}>{currentUser.name}</Text>
             <Text style={styles.idMeta}>{currentUser.role}</Text>
             <Text style={styles.idMeta}>{currentUser.city}, {currentUser.state}</Text>
             <View style={{ marginTop: 8, flexDirection: 'row', flexWrap: 'wrap' }}>
               <StatusBadge status={currentUser.status} /><View style={{ width: 6 }} />
-              <Badge text={`${pts.points} seva pts`} color={COLORS.maroon} bg={COLORS.amberBg} />
+              <Badge text={`${pts.points} seva pts`} color={COLORS.primaryDeep} bg={COLORS.creamDeep} />
             </View>
           </View>
           <View style={styles.qrBox}><QRCode value={qrValue} size={92} /></View>
@@ -74,8 +72,8 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
   };
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      {!fromTab && <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>}
+    <ScrollView style={{ flex: 1, backgroundColor: COLORS.creamLight }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
+      {!fromTab && <TouchableOpacity onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" hitSlop={8}><Text style={styles.back}>← Back</Text></TouchableOpacity>}
       <Text style={styles.h1}>Attendance</Text>
       <Text style={styles.sub}>Daily participation — only verified attendance counts toward seva records.</Text>
       {!!msg && <Text style={styles.msg}>{msg}</Text>}
@@ -92,8 +90,8 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
               <Text style={styles.meta}>{reg ? '✅ Registered' : 'Not registered yet'}</Text>
             </View>
             {done ? <Badge text="Verified ✓" color={COLORS.green} bg={COLORS.greenBg} />
-              : reg ? <PrimaryButton small title="Check In" onPress={() => checkIn(v.id)} />
-              : <TouchableOpacity onPress={() => navigate('viharDetail', { viharId: v.id })}><Text style={styles.link}>Register ›</Text></TouchableOpacity>}
+              : reg ? <PrimaryButton small title="Check In" onPress={() => checkIn(v.id)} style={styles.actionBtn} />
+              : <TouchableOpacity onPress={() => navigate('viharDetail', { viharId: v.id })} accessibilityRole="button" accessibilityLabel={`Register for ${v.title}`} hitSlop={8}><Text style={styles.link}>Register ›</Text></TouchableOpacity>}
           </View>
         );
       })}
@@ -109,7 +107,7 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
               <Text style={styles.rowTitle}>{v ? v.title : a.viharId}</Text>
               <Text style={styles.meta}>{formatDate(a.date)} {a.punctual ? '• Punctual ✓ (+2 bonus)' : ''}</Text>
             </View>
-            <Badge text="+12 pts" color={COLORS.maroon} bg={COLORS.amberBg} />
+            <Badge text="+12 pts" color={COLORS.primaryDeep} bg={COLORS.creamDeep} />
           </View>
         );
       })}
@@ -121,8 +119,8 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
 export function NotificationsScreen({ goBack, fromTab }) {
   const { state, userById } = useApp();
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      {!fromTab && <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>}
+    <ScrollView style={{ flex: 1, backgroundColor: COLORS.creamLight }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
+      {!fromTab && <TouchableOpacity onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" hitSlop={8}><Text style={styles.back}>← Back</Text></TouchableOpacity>}
       <Text style={styles.h1}>Notifications</Text>
       <Text style={styles.sub}>Announcements from Sanghs & coordinators. Push notifications via Firebase Cloud Messaging arrive in Phase 2.</Text>
       {state.announcements.length === 0 && <EmptyState title="No notifications yet" />}
@@ -130,7 +128,7 @@ export function NotificationsScreen({ goBack, fromTab }) {
         <View key={a.id} style={styles.annCard}>
           <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
             <Text style={styles.annDate}>{formatDate(a.createdAt)}</Text>
-            <Badge text={a.audience} color={COLORS.saffron} bg={COLORS.amberBg} />
+            <Badge text={a.audience} color={COLORS.primaryDeep} bg={COLORS.creamDeep} />
           </View>
           <Text style={styles.annTitle}>{a.title}</Text>
           <Text style={styles.infoText}>{a.body}</Text>
@@ -145,13 +143,13 @@ export function NotificationsScreen({ goBack, fromTab }) {
 export function SaintsScreen({ goBack }) {
   const { state } = useApp();
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>
+    <ScrollView style={{ flex: 1, backgroundColor: COLORS.creamLight }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
+      <TouchableOpacity onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" hitSlop={8}><Text style={styles.back}>← Back</Text></TouchableOpacity>
       <Text style={styles.h1}>Sadhu-Sadhviji</Text>
       <Text style={styles.sub}>Only Sangh-approved profiles are shown here. Exact route/movement information is restricted to approved users with the relevant Sangh's permission.</Text>
       {state.saints.filter(s => s.status === 'approved').map((s) => (
         <View key={s.id} style={styles.rowCard}>
-          <Avatar name={s.name} size={48} color="#0E7490" />
+          <Avatar name={s.name} size={48} color={COLORS.charcoal} />
           <View style={{ flex: 1, marginLeft: 12 }}>
             <Text style={styles.rowTitle}>{s.name}</Text>
             <Text style={styles.meta}>{s.order} • {s.city}</Text>
@@ -180,21 +178,21 @@ export function SevaksScreen({ goBack }) {
   const { state, currentUser, pointsForUser, setUserStatus } = useApp();
   const sevaks = state.users.filter(u => u.role === 'Vihar Sevak' || u.role === 'Sangh Coordinator');
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: COLORS.cream }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
-      <TouchableOpacity onPress={goBack}><Text style={styles.back}>← Back</Text></TouchableOpacity>
+    <ScrollView style={{ flex: 1, backgroundColor: COLORS.creamLight }} contentContainerStyle={{ padding: 18, paddingBottom: 36 }}>
+      <TouchableOpacity onPress={goBack} accessibilityRole="button" accessibilityLabel="Back" hitSlop={8}><Text style={styles.back}>← Back</Text></TouchableOpacity>
       <Text style={styles.h1}>Registered Sevaks</Text>
       <Text style={styles.sub}>{sevaks.length} Sevaks • Private numbers are hidden from public lists.</Text>
       {sevaks.map((u) => {
         const pts = pointsForUser(u.id);
         return (
           <View key={u.id} style={styles.rowCard}>
-            <Avatar name={u.name} size={44} color={COLORS.green} />
+            <Avatar name={u.name} size={44} color={COLORS.primaryDeep} />
             <View style={{ flex: 1, marginLeft: 12 }}>
               <Text style={styles.rowTitle}>{u.name}</Text>
               <Text style={styles.meta}>{u.city} • {u.sevakId} • {pts.attendanceCount} days • {pts.points} pts</Text>
               <View style={{ flexDirection: 'row', marginTop: 6 }}><RoleBadge role={u.role} /><View style={{ width: 6 }} /><StatusBadge status={u.status} /></View>
               {canAdmin(currentUser.role) && u.status === 'pending' && (
-                <TouchableOpacity onPress={() => setUserStatus(u.id, 'approved')}><Text style={styles.link}>Approve Sevak ›</Text></TouchableOpacity>
+                <TouchableOpacity onPress={() => setUserStatus(u.id, 'approved')} accessibilityRole="button" accessibilityLabel={`Approve ${u.name}`} hitSlop={8}><Text style={styles.link}>Approve Sevak ›</Text></TouchableOpacity>
               )}
             </View>
           </View>
@@ -204,33 +202,39 @@ export function SevaksScreen({ goBack }) {
   );
 }
 
+// Editorial system (DESIGN.md): creamLight ground, white 12px cards with a
+// beige-deep hairline, 8px actions, Newsreader display over Inter body.
+// Orange link/action text uses primaryDeep (#cc3a05); primary (#fa520f) and
+// lighter orange text fails contrast at these sizes. The ID card sits on ink so its
+// sunshine/creamDeep labels stay high-contrast (the old pink-on-red did not).
 const styles = StyleSheet.create({
-  back: { color: COLORS.maroon, fontWeight: '800', marginBottom: 8, fontSize: 15 },
-  h1: { fontSize: 24, fontWeight: '900', color: COLORS.ink },
-  sub: { fontSize: 13, color: COLORS.muted, marginTop: 6, lineHeight: 19, marginBottom: 14 },
-  section: { fontSize: 16, fontWeight: '900', color: COLORS.ink, marginTop: 18, marginBottom: 10 },
-  meta: { fontSize: 12, color: COLORS.muted, marginTop: 3 },
-  link: { color: COLORS.saffron, fontWeight: '800', marginTop: 6 },
-  msg: { backgroundColor: COLORS.greenBg, color: '#14532D', padding: 12, borderRadius: 12, fontWeight: '700', marginBottom: 12 },
-  rowCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#fff', borderWidth: 1, borderColor: COLORS.border, borderRadius: 16, padding: 14, marginBottom: 10 },
-  rowTitle: { fontSize: 15, fontWeight: '800', color: COLORS.ink },
-  annCard: { backgroundColor: '#fff', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: COLORS.border, borderLeftWidth: 4, borderLeftColor: COLORS.saffron, marginBottom: 12 },
-  annDate: { fontSize: 11, color: COLORS.saffron, fontWeight: '800' },
-  annTitle: { fontSize: 16, fontWeight: '900', color: COLORS.ink, marginTop: 6 },
-  infoCard: { backgroundColor: '#fff', borderRadius: 16, padding: 16, borderWidth: 1, borderColor: COLORS.border, marginTop: 16 },
-  infoH: { fontSize: 15, fontWeight: '900', color: COLORS.ink, marginBottom: 8 },
-  infoText: { fontSize: 13, color: COLORS.muted, lineHeight: 19 },
-  privacy: { fontSize: 12, color: COLORS.muted, marginTop: 14, lineHeight: 18 },
-  idCard: { backgroundColor: COLORS.maroonDark, borderRadius: 22, padding: 18, borderWidth: 1.5, borderColor: COLORS.gold },
-  idTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.25)', paddingBottom: 10 },
-  idLogo: { color: COLORS.gold, fontWeight: '900', fontSize: 15 },
-  idApp: { color: '#fff', fontWeight: '800', fontSize: 11, letterSpacing: 1 },
-  photo: { width: 72, height: 72, borderRadius: 16, alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#fff' },
-  idName: { color: '#fff', fontSize: 19, fontWeight: '900' },
-  idMeta: { color: '#FECACA', fontSize: 12, marginTop: 3 },
-  qrBox: { backgroundColor: '#fff', padding: 8, borderRadius: 12 },
-  idBottom: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 16, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.25)', paddingTop: 12 },
-  idLabel: { color: '#FCA5A5', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
-  idValue: { color: '#fff', fontWeight: '900', fontSize: 15, marginTop: 3 },
-  verifyHint: { color: '#FDE68A', fontSize: 11, marginTop: 10, textAlign: 'center' },
+  actionBtn: { borderRadius: 8 },
+  back: { fontFamily: FONTS.bold, color: COLORS.primaryDeep, marginBottom: 8, fontSize: 14, lineHeight: 19 },
+  h1: { fontFamily: FONTS.display, fontSize: 28, lineHeight: 34, letterSpacing: -0.3, color: COLORS.ink },
+  sub: { fontFamily: FONTS.regular, fontSize: 13, color: COLORS.steel, marginTop: 6, lineHeight: 19, marginBottom: 14 },
+  section: { fontFamily: FONTS.display, fontSize: 20, lineHeight: 25, color: COLORS.ink, marginTop: 18, marginBottom: 10 },
+  meta: { fontFamily: FONTS.regular, fontSize: 12, lineHeight: 17, color: COLORS.steel, marginTop: 3 },
+  link: { fontFamily: FONTS.bold, fontSize: 13, lineHeight: 18, color: COLORS.primaryDeep, marginTop: 6 },
+  msg: { fontFamily: FONTS.medium, backgroundColor: COLORS.greenBg, color: '#14532D', padding: 12, borderRadius: 12, fontSize: 13, lineHeight: 19, marginBottom: 12 },
+  rowCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 14, marginBottom: 10 },
+  rowTitle: { fontFamily: FONTS.medium, fontSize: 15, lineHeight: 20, color: COLORS.ink },
+  annCard: { backgroundColor: COLORS.card, borderRadius: 12, padding: 16, borderWidth: 1, borderColor: COLORS.border, marginBottom: 12 },
+  annDate: { fontFamily: FONTS.mono, fontSize: 11, lineHeight: 15, letterSpacing: 0.6, color: COLORS.primaryDeep },
+  annTitle: { fontFamily: FONTS.medium, fontSize: 16, lineHeight: 21, color: COLORS.ink, marginTop: 6 },
+  infoCard: { backgroundColor: COLORS.card, borderRadius: 12, padding: 16, borderWidth: 1, borderColor: COLORS.border, marginTop: 16 },
+  infoH: { fontFamily: FONTS.display, fontSize: 18, lineHeight: 23, color: COLORS.ink, marginBottom: 8 },
+  infoText: { fontFamily: FONTS.regular, fontSize: 13, color: COLORS.steel, lineHeight: 19 },
+  privacy: { fontFamily: FONTS.regular, fontSize: 12, color: COLORS.steel, marginTop: 14, lineHeight: 18 },
+  idCard: { backgroundColor: COLORS.ink, borderRadius: 12, padding: 18, borderWidth: 1, borderColor: COLORS.ink },
+  idTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.18)', paddingBottom: 10 },
+  // Devanagari/lotus glyphs rely on platform font fallback — no custom family here.
+  idLogo: { color: COLORS.sunshine, fontWeight: '700', fontSize: 15, lineHeight: 20 },
+  idApp: { fontFamily: FONTS.bold, color: COLORS.onPrimary, fontSize: 11, lineHeight: 14, letterSpacing: 1 },
+  idName: { fontFamily: FONTS.display, color: COLORS.onPrimary, fontSize: 22, lineHeight: 27 },
+  idMeta: { fontFamily: FONTS.regular, color: COLORS.creamDeep, fontSize: 12, lineHeight: 17, marginTop: 3 },
+  qrBox: { backgroundColor: '#fff', padding: 8, borderRadius: 8, borderWidth: 1, borderColor: COLORS.border },
+  idBottom: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 16, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.18)', paddingTop: 12 },
+  idLabel: { fontFamily: FONTS.bold, color: COLORS.sunshine, fontSize: 10, lineHeight: 13, letterSpacing: 1 },
+  idValue: { fontFamily: FONTS.bold, color: COLORS.onPrimary, fontSize: 14, lineHeight: 19, marginTop: 3 },
+  verifyHint: { fontFamily: FONTS.regular, color: COLORS.creamDeep, fontSize: 11, lineHeight: 15, marginTop: 10, textAlign: 'center' },
 });

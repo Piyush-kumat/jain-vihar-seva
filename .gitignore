@@ -8,3 +8,7 @@ ios/
 .env
 expo-qr*.png
 dist-test/
+backend/.cloudflare/
+backend/.wrangler/
+backend/.dev.vars*
+backend/.env*
