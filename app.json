@@ -6,14 +6,19 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "backgroundColor": "#fff8e0",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/vihar-hub.png",
+    "splash": {
+      "image": "./assets/vihar-hub.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#fff8e0"
+    },
     "assetBundlePatterns": [
       "**/*"
     ],
     "android": {
       "package": "com.piyushkumat.jainviharseva",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/adaptive-icon.png",
+        "foregroundImage": "./assets/vihar-hub.png",
         "backgroundColor": "#fff8e0"
       }
     },

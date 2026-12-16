@@ -12,10 +12,12 @@ import { SunsetStripe } from './src/components/ui';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import { useFonts } from 'expo-font';
-import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
-import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
-import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
-import { Newsreader_400Regular } from '@expo-google-fonts/newsreader/400Regular';
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+  Inter_600SemiBold,
+} from '@expo-google-fonts/inter';
+import { Newsreader_400Regular } from '@expo-google-fonts/newsreader';
 import { AppProvider, useApp } from './src/store/AppContext';
 import { COLORS, FONTS } from './src/theme';
 import HomeScreen from './src/screens/HomeScreen';
