@@ -1,9 +1,11 @@
+import Text from '../components/AppText';
+import { expo as release } from '../../app.json';
 import React from 'react';
-import { View, Text, Pressable, StyleSheet, Alert } from 'react-native';
+import { View, Pressable, StyleSheet, Alert, Platform, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS } from '../theme';
 import { useApp } from '../store/AppContext';
-import { Avatar, LanguageSwitcher, SecondaryButton } from '../components/ui';
+import { Avatar, LanguageSwitcher, PrimaryButton, RoleBadge, SecondaryButton } from '../components/ui';
 import { Page } from '../components/Accessible';
 
 // Profile
@@ -16,56 +18,67 @@ const PROFILE_LINKS = [
   { key: 'sevaks', icon: 'people-outline', labelKey: 'link_sevaks' },
 ];
 
-export function ProfileScreen({ navigate }) {
-  const { currentUser, state, logout, t } = useApp();
-  const myReg = state.registrations.filter(r => r.userId === currentUser.id).length;
-  const mobile = currentUser?.mobile ? `+91 ${currentUser.mobile}` : '';
-  const location = [currentUser?.city, currentUser?.state].filter(Boolean).join(', ');
-
+function LinkGroup({ title, links, navigate }) {
+  const { t } = useApp();
   return (
-    <Page title={t('profile_title')}>
-      <View style={styles.infoCard}>
-        <View style={styles.identity}>
-          <Avatar name={currentUser?.name} size={72} color={COLORS.primaryDeep} />
-          <View style={styles.identityText}>
-            <Text style={styles.profileName} accessibilityRole="header">{currentUser?.name}</Text>
-            {!!mobile && <Text style={styles.profileMeta}>{mobile}</Text>}
-            {!!location && <Text style={styles.profileMeta}>{location}</Text>}
-          </View>
-        </View>
-        <View style={styles.metric}>
-          <Text style={styles.metricValue}>{myReg}</Text>
-          <Text style={styles.metricLabel}>{t('vihars_joined_word')}</Text>
-        </View>
-      </View>
-
-      <LanguageSwitcher />
-
-      <Text style={styles.sectionTitle} accessibilityRole="header">{t('quick_access_title')}</Text>
-
+    <View style={{ gap: 10 }}>
+      <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text>
       <View style={styles.list}>
-        {PROFILE_LINKS.map(({ key, icon, labelKey }, index) => (
-          <Pressable
-            key={key}
-            onPress={() => navigate(key)}
-            accessibilityRole="button"
-            accessibilityLabel={t(labelKey)}
-            style={({ pressed }) => [styles.menuRow, index > 0 && styles.menuRowDivider, pressed && styles.menuRowPressed]}
-          >
-            <Ionicons accessible={false} name={icon} size={26} color={COLORS.primaryDeep} />
+        {links.map(({ key, icon, labelKey }, index) => (
+          <Pressable key={key} onPress={() => navigate(key)} accessibilityRole="button"
+            style={({ pressed }) => [styles.menuRow, index > 0 && styles.menuRowDivider, pressed && styles.menuRowPressed]}>
+            <Ionicons accessible={false} name={icon} size={22} color={COLORS.primaryDeep} />
             <Text style={styles.menuLabel}>{t(labelKey)}</Text>
-            <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.muted} />
+            <Ionicons accessible={false} name="chevron-forward" size={19} color={COLORS.muted} />
           </Pressable>
         ))}
       </View>
-      <SecondaryButton
-        title={t('sign_out_btn')}
-        danger
-        style={styles.signOutButton}
+    </View>
+  );
+}
+
+export function ProfileScreen({ navigate, admin = false, right }) {
+  const { currentUser: user, state, logout, t } = useApp();
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width / fontScale < 360;
+  const location = [user.city, user.state].filter(Boolean).join(', ');
+  const build = Platform.OS === 'ios' ? release.ios.buildNumber : release.android.versionCode;
+  const stats = [
+    ...(admin ? [['stat_published_word', state.vihars.filter(v => v.createdBy === user.id).length]] : []),
+    ['stat_joined_word', state.registrations.filter(r => r.userId === user.id).length],
+    ['stat_checkins_word', state.attendance.filter(a => a.userId === user.id).length],
+  ];
+  return (
+    <Page title={t(admin ? 'admin_account_title' : 'profile_title')} right={right}>
+      <View style={styles.infoCard}>
+        <View style={[styles.identity, narrow && { flexDirection: 'column', alignItems: 'flex-start' }]}>
+          <Avatar name={user.name} size={60} color={COLORS.primaryDeep} />
+          <View style={{ minWidth: 0, flexShrink: 1, gap: 4 }}>
+            <Text style={styles.profileName} accessibilityRole="header">{user.name}</Text>
+            {!!location && <Text style={styles.profileMeta}>{location}</Text>}
+            {!!user.mobile && <Text selectable style={styles.profileMeta}>+91 {user.mobile}</Text>}
+            {!!user.accountRef && <Text selectable style={styles.profileMeta}>{t('account_reference')} · {user.accountRef}</Text>}
+            {admin && <RoleBadge role={user.role} />}
+          </View>
+        </View>
+        <View style={[styles.stats, narrow && { flexDirection: 'column' }]}>
+          {stats.map(([key, count]) => (
+            <View key={key} style={narrow ? styles.metricRow : styles.metric}>
+              <Text style={styles.metricValue}>{count}</Text>
+              <Text style={styles.metricLabel}>{t(key)}</Text>
+            </View>
+          ))}
+        </View>
+      </View>
+      {admin && <PrimaryButton title={t('add_vihar_btn')} icon="add-circle-outline" onPress={() => navigate('add')} />}
+      <LanguageSwitcher />
+      <LinkGroup title={t('profile_seva')} links={PROFILE_LINKS.slice(0,3)} navigate={navigate} />
+      <LinkGroup title={t('profile_community')} links={PROFILE_LINKS.slice(3)} navigate={navigate} />
+      <SecondaryButton title={t('sign_out_btn')} danger style={styles.signOutButton}
         onPress={() => Alert.alert(t('sign_out_confirm_title'), t('sign_out_confirm_body'), [
-          { text: t('cancel'), style: 'cancel' }, { text: t('sign_out_btn'), onPress: logout },
-        ])}
-      />
+          { text: t('cancel'), style: 'cancel' }, { text: t('sign_out_btn'), style: 'destructive', onPress: logout },
+        ])} />
+      <Text style={styles.version}>{release.name} · v{release.version} ({build})</Text>
     </Page>
   );
 }
@@ -77,10 +90,12 @@ const styles = StyleSheet.create({
   identityText: { flex: 1, minWidth: 0, gap: 3 },
   profileName: { fontFamily: FONTS.display, fontSize: 26, lineHeight: 32, letterSpacing: -0.3, color: COLORS.ink },
   profileMeta: { fontFamily: FONTS.regular, fontSize: 17, lineHeight: 24, color: COLORS.muted },
-  // Mistral badge-cream: deeper cream chip, editorial stat number.
-  metric: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, backgroundColor: COLORS.creamDeep, borderRadius: 999, paddingVertical: 8, paddingHorizontal: 14 },
+  version: { textAlign: 'center', color: COLORS.muted, fontFamily: FONTS.regular, fontSize: 13 },
+  stats: { borderTopWidth: 1, borderColor: COLORS.border, paddingTop: 14, flexDirection: 'row', gap: 10 },
+  metric: { flex: 1, alignItems: 'center' },
+  metricRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   metricValue: { fontFamily: FONTS.display, fontSize: 24, lineHeight: 30, color: COLORS.primaryDeep },
-  metricLabel: { fontFamily: FONTS.medium, fontSize: 16, lineHeight: 22, color: COLORS.ink, flexShrink: 1 },
+  metricLabel: { fontFamily: FONTS.medium, fontSize: 14, lineHeight: 21, textAlign: 'center', color: COLORS.ink, flexShrink: 1 },
   signOutButton: { backgroundColor: COLORS.card, borderRadius: 8 },
   sectionTitle: { fontFamily: FONTS.display, fontSize: 24, lineHeight: 31, letterSpacing: -0.3, color: COLORS.ink },
   list: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 18 },

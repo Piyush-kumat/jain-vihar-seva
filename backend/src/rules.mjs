@@ -1,0 +1,45 @@
+const day = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+function check(condition, message, status = 400) {
+  if (!condition) throw Object.assign(new Error(message), { status });
+}
+function field(value, label, max = 100) {
+  check(typeof value === 'string' && value.trim() && value.length <= max, 'Check ' + label + '.');
+  return value.trim();
+}
+function viharData(data, sanghs) {
+  const { startDate, endDate, sanghId } = data;
+  for (const date of [startDate, endDate]) {
+    check(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
+      new Date(date).toISOString().slice(0, 10) === date, 'Enter valid dates in YYYY-MM-DD format.');
+  }
+  check(endDate >= startDate && endDate >= day(), 'The end date must be today or later and on or after the start date.');
+  check(sanghs.some(s => s.id === sanghId && s.status === 'approved'), 'Choose a Sangh.');
+  const title = field(data.title, 'the Vihar name', 150);
+  const schedule = field(data.schedule, 'the meeting time and location', 1500);
+  const routeNote = data.routeNote?.trim() ? field(data.routeNote, 'the route notes', 1500) : '';
+  const startCity = field(data.startCity, 'the starting city');
+  check(Array.isArray(data.routeSegments) && data.routeSegments.length > 0 && data.routeSegments.length <= 100, 'Add a route.');
+  let destination = startCity;
+  let distanceKm = 0;
+  const routeSegments = data.routeSegments.map((segment, index) => {
+    const from = destination;
+    const to = field(segment?.to, 'the destination for day ' + (index + 1));
+    const km = typeof segment.km === 'number' || typeof segment.km === 'string'
+      ? Number(segment.km) : NaN;
+    check(Number.isFinite(km) && km > 0 && km <= 10000, 'Enter a positive distance for day ' + (index + 1) + '.');
+    distanceKm += km;
+    destination = to;
+    const pins = segment.pins;
+    if (pins !== undefined) {
+      check(Array.isArray(pins) && pins.length === 2 && pins.every(p =>
+        Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) &&
+        Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180), 'Check the map pins.');
+    }
+    return { day: index + 1, from, to, km, ...(pins && { pins }) };
+  });
+  check(routeSegments.length <= 1 + (Date.parse(endDate) - Date.parse(startDate)) / 86400000, 'The route has more days than the date range.');
+  return { title, startDate, endDate, sanghId, schedule, routeNote, startCity, destination,
+    distanceKm: Number(distanceKm.toFixed(2)), routeSegments };
+}
+
+export { day, check, field, viharData };

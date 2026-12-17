@@ -1,5 +1,7 @@
+import Text from '../components/AppText';
 import React from 'react';
-import { View, Text, StyleSheet, useWindowDimensions } from 'react-native';
+import { Pressable, View, StyleSheet, useWindowDimensions } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { COLORS, FONTS, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
@@ -63,6 +65,8 @@ function SunsetScene() {
 
 export default function HomeScreen({ navigate }) {
   const { state, currentUser, t } = useApp();
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width / fontScale < 360;
   const today = todayISO();
 
   // Published, not finished. Never fall back to a past Vihar.
@@ -78,14 +82,24 @@ export default function HomeScreen({ navigate }) {
   const location = [currentUser?.city, currentUser?.state].filter(Boolean).join(', ');
 
   return (
-    <Page title="VRHub">
+    <Page title="Vihar Hub">
       <View style={styles.greeting}>
         <View style={styles.greetingText}>
-          <Text style={styles.jaiJinendra} accessibilityRole="header">जय जिनेंद्र</Text>
+          <Text style={styles.jaiJinendra} accessibilityRole="header">{t('jai_jinendra')}</Text>
           {!!currentUser?.name && <Text style={styles.name}>{currentUser.name}</Text>}
           {!!location && <Text style={styles.location}>{location}</Text>}
         </View>
-        <SunsetScene />
+        {!narrow && <SunsetScene />}
+      </View>
+
+      <View style={{ flexDirection: narrow ? 'column' : 'row', gap: 10 }}>
+        {['attendance', 'history'].map((key, i) => (
+          <Pressable key={key} accessibilityRole="button" onPress={() => navigate(key)}
+            style={({ pressed }) => [styles.shortcut, pressed && { backgroundColor: COLORS.creamDeep }]}>
+            <Ionicons name={i ? 'time-outline' : 'checkmark-circle-outline'} size={23} color={COLORS.primaryDeep} />
+            <Text style={styles.shortcutLabel}>{t('link_' + key)}</Text>
+          </Pressable>
+        ))}
       </View>
 
       {featured ? (
@@ -117,12 +131,7 @@ export default function HomeScreen({ navigate }) {
         </View>
       )}
 
-      {!featured && (
-        <View style={styles.empty}>
-          <Text style={styles.emptyTitle}>{t('home_empty_title')}</Text>
-          <Text style={styles.emptyBody}>{t('home_empty_body')}</Text>
-        </View>
-      )}
+      {!featured && <Text style={styles.location}>{t('home_empty_title')}</Text>}
     </Page>
   );
 }
@@ -132,7 +141,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 16,
-    backgroundColor: COLORS.creamLight,
+    backgroundColor: COLORS.cream,
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 12,
@@ -141,12 +150,12 @@ const styles = StyleSheet.create({
   greetingText: { flex: 1, minWidth: 0, gap: 6 },
   jaiJinendra: {
     fontFamily: FONTS.display,
-    fontSize: 34,
-    lineHeight: 40,
+    fontSize: 22,
+    lineHeight: 30,
     letterSpacing: -0.3,
     color: COLORS.ink,
   },
-  name: { fontFamily: FONTS.bold, fontSize: 20, lineHeight: 28, color: COLORS.ink },
+  name: { fontFamily: FONTS.display, fontSize: 30, lineHeight: 37, color: COLORS.ink },
   location: { fontFamily: FONTS.regular, fontSize: 16, lineHeight: 24, color: COLORS.muted },
   sunset: {
     width: 112,
@@ -165,14 +174,6 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
   },
 
-  empty: {
-    gap: 8,
-    backgroundColor: COLORS.creamLight,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    padding: 20,
-  },
-  emptyTitle: { fontFamily: FONTS.display, fontSize: 24, lineHeight: 31, color: COLORS.ink },
-  emptyBody: { fontFamily: FONTS.regular, fontSize: 17, lineHeight: 26, color: COLORS.muted },
+  shortcut: { flexGrow: 1, flexBasis: 'auto', minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 12, flexShrink: 1 },
+  shortcutLabel: { flexShrink: 1, fontFamily: FONTS.medium, fontSize: 16, color: COLORS.ink },
 });

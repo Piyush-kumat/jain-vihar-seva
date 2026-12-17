@@ -1,5 +1,6 @@
+import Text from '../components/AppText';
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { View, StyleSheet, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, canAdmin, formatDate, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
@@ -41,7 +42,7 @@ export function ViharListScreen({ navigate }) {
   return (
     <Page title={t('vihar_routes_title')}>
       {vihars.length === 0 ? (
-        <EmptyState title={t('no_routes_title')} body={t('no_routes_body')} />
+        <EmptyState title={t('no_routes_title')} />
       ) : (
         vihars.map(v => (
           <RouteCard
@@ -72,7 +73,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
 
   const registered = isRegistered(v.id, currentUser.id);
   const sevaks = state.registrations.filter(r => r.viharId === v.id).map(r => userById(r.userId)).filter(Boolean);
-  const totalKm = (v.routeSegments || []).reduce((s, r) => s + (Number(r.km) || 0), 0) || v.distanceKm;
+  const totalKm = v.distanceKm;
   const todayAtt = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
   const isErrorMsg = feedback && !feedback.ok;
 
@@ -161,8 +162,8 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
         {!!v.routeNote && <Text style={styles.note}>{v.routeNote}</Text>}
       </SectionCard>
 
-      <SectionCard icon="people-outline" title={t('participants_title', { count: sevaks.length })}>
-        {sevaks.length === 0 ? (
+      <SectionCard icon="people-outline" title={t('participants_title', { count: v.participants ?? sevaks.length })}>
+        {!admin && v.participants != null ? null : sevaks.length === 0 ? (
           <Text style={styles.body}>{t('no_participants_body')}</Text>
         ) : (
           sevaks.map((s) => (

@@ -1,5 +1,6 @@
+import Text from './AppText';
 import React, { useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, TextInput, useWindowDimensions } from 'react-native';
+import { View, TouchableOpacity, StyleSheet, TextInput, useWindowDimensions } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, initials, roleBadgeColor } from '../theme';
 import { useApp } from '../store/AppContext';
@@ -99,7 +100,7 @@ export function LogoBadge({ size = 52 }) {
       style={[styles.logo, { width: size, height: size, borderRadius: size / 2 }]}
       accessible
       accessibilityRole="image"
-      accessibilityLabel="VRHub">
+      accessibilityLabel="Vihar Hub">
       <Ionicons name="flower-outline" size={Math.round(size * 0.52)} color={CREAM_LIGHT} />
     </View>
   );
@@ -156,32 +157,34 @@ export function StatusBadge({ status }) {
   return <Badge text={status} color={INK_TINT} bg={CREAM_DEEP} />;
 }
 
-// Big three-way language picker (English / हिन्दी / मराठी). Each option stays
-// labelled in its own script so it reads the same whichever language is active.
-export function LanguageSwitcher({ style }) {
+export function ChoiceBar({ options, value, onChange, disabled, label, tabs = false, style }) {
+  const { width, fontScale } = useWindowDimensions();
+  const stacked = (Math.min(width, 560) - 48) / fontScale < 245;
+  return (
+    <View accessibilityRole={tabs ? 'tablist' : 'radiogroup'} accessibilityLabel={label}
+      style={[styles.langRow, stacked && { flexDirection: 'column' }, style]}>
+      {options.map(option => {
+        const selected = option.code === value;
+        return (
+          <TouchableOpacity key={option.code} accessibilityRole={tabs ? 'tab' : 'radio'}
+            accessibilityLabel={option.label} disabled={disabled}
+            accessibilityState={tabs ? { selected, disabled } : { checked: selected, disabled }}
+            onPress={() => { if (!selected) onChange(option.code); }}
+            style={[styles.langBtn, !stacked && { flex: 1 }, selected && styles.langBtnSelected]}>
+            <Text style={[styles.langBtnText, selected && styles.langBtnTextSelected]}>{option.label}</Text>
+          </TouchableOpacity>
+        );
+      })}
+    </View>
+  );
+}
+
+export function LanguageSwitcher({ style, compact = false }) {
   const { language, setLanguage, t } = useApp();
   return (
     <View style={[styles.langWrap, style]}>
-      <Text allowFontScaling style={styles.langLabel}>{t('language_label')}</Text>
-      <View style={styles.langRow}>
-        {LANGUAGES.map((lang) => {
-          const selected = lang.code === language;
-          return (
-            <TouchableOpacity
-              key={lang.code}
-              accessibilityRole="radio"
-              accessibilityLabel={lang.label}
-              accessibilityState={{ checked: selected }}
-              activeOpacity={0.85}
-              onPress={() => setLanguage(lang.code)}
-              style={[styles.langBtn, selected && styles.langBtnSelected]}>
-              <Text allowFontScaling style={[styles.langBtnText, selected && styles.langBtnTextSelected]}>
-                {lang.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      {!compact && <Text style={styles.langLabel}>{t('language_label')}</Text>}
+      <ChoiceBar options={LANGUAGES} label={t('language_label')} value={language} onChange={setLanguage} />
     </View>
   );
 }
@@ -366,7 +369,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: BORDER_STRONG,
   },
-  avatarText: { fontFamily: FONTS.bold, fontWeight: '700' },
+  avatarText: { fontFamily: FONTS.bold },
   badge: {
     alignSelf: 'flex-start',
     minHeight: 32,
@@ -375,7 +378,7 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 999,
   },
-  badgeText: { fontFamily: FONTS.bold, fontSize: 16, lineHeight: 20, fontWeight: '700' },
+  badgeText: { fontFamily: FONTS.bold, fontSize: 16, lineHeight: 20 },
   primaryBtn: {
     backgroundColor: PRIMARY_DEEP,
     minHeight: MIN_CONTROL,
@@ -548,21 +551,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   langWrap: { gap: 10 },
-  langLabel: { fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: INK },
-  langRow: { flexDirection: 'row', gap: 8 },
-  langBtn: {
-    flex: 1,
-    minHeight: MIN_CONTROL,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-    backgroundColor: CARD,
-    borderWidth: 1.5,
-    borderColor: BORDER_STRONG,
-  },
-  langBtnSelected: { backgroundColor: PRIMARY_DEEP, borderColor: PRIMARY_DEEP },
-  langBtnText: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 23, color: INK, textAlign: 'center' },
-  langBtnTextSelected: { color: '#FFFFFF' },
+  langLabel: { fontFamily: FONTS.bold, fontSize: 16, lineHeight: 24, color: INK },
+  langRow: { flexDirection: 'row', backgroundColor: CARD, borderColor: BORDER, borderWidth: 1, padding: 4, gap: 4, borderRadius: 12 },
+  langBtn: { minHeight: 48, justifyContent: 'center', alignItems: 'center', paddingVertical: 8, borderRadius: 8 },
+  langBtnSelected: { backgroundColor: PRIMARY_DEEP },
+  langBtnText: { fontFamily: FONTS.bold, fontSize: 15, lineHeight: 24, color: INK, textAlign: 'center', includeFontPadding: false },
+  langBtnTextSelected: { color: CARD },
 });

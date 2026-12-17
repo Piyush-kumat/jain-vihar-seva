@@ -1,15 +1,18 @@
+import brandLogo from './assets/vihar-hub.png';
 import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, BackHandler, useWindowDimensions } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { View, Image, BackHandler } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
-import { Ionicons } from '@expo/vector-icons';
+import TabShell from './src/components/TabShell';
 import { AppProvider, useApp } from './src/store/AppContext';
 import { useFonts } from 'expo-font';
-import { Inter_400Regular } from '@expo-google-fonts/inter/400Regular';
-import { Inter_500Medium } from '@expo-google-fonts/inter/500Medium';
-import { Inter_600SemiBold } from '@expo-google-fonts/inter/600SemiBold';
-import { Newsreader_400Regular } from '@expo-google-fonts/newsreader/400Regular';
-import { COLORS, FONTS, canAdmin } from './src/theme';
+import { PlusJakartaSans_700Bold } from '@expo-google-fonts/plus-jakarta-sans/700Bold';
+import { Manrope_400Regular } from '@expo-google-fonts/manrope/400Regular';
+import { Manrope_500Medium } from '@expo-google-fonts/manrope/500Medium';
+import { Manrope_700Bold } from '@expo-google-fonts/manrope/700Bold';
+import { Mukta_400Regular } from '@expo-google-fonts/mukta/400Regular';
+import { Mukta_700Bold } from '@expo-google-fonts/mukta/700Bold';
+import { COLORS, canAdmin } from './src/theme';
 import { AccountScreen } from './src/screens/AccountScreen';
 import { AdminShell } from './src/screens/AdminAppScreens';
 import HomeScreen from './src/screens/HomeScreen';
@@ -17,6 +20,21 @@ import { ViharListScreen, ViharDetailScreen } from './src/screens/ViharScreens';
 import { AttendanceScreen, NotificationsScreen, SaintsScreen, SevaksScreen } from './src/screens/SevaScreens';
 import { Top3Screen, HistoryScreen } from './src/screens/RecognitionScreens';
 import { ProfileScreen } from './src/screens/AdminProfileScreens';
+
+function LaunchScreen({ onReady }) {
+  const [painted, setPainted] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(onReady, painted ? 1400 : 4000);
+    return () => clearTimeout(timer);
+  }, [painted, onReady]);
+
+  return (
+    <View style={{ flex: 1, backgroundColor: COLORS.creamLight, alignItems: 'center', justifyContent: 'center' }}>
+      <Image onLoad={() => setPainted(true)} onError={onReady} fadeDuration={0} source={brandLogo} accessibilityLabel="Vihar Hub" resizeMode="contain"
+        style={{ width: 240, height: 240, maxWidth: '80%' }} />
+    </View>
+  );
+}
 
 const TABS = [
   { key: 'home', labelKey: 'tab_home', icon: 'home-outline', iconActive: 'home' },
@@ -30,9 +48,11 @@ const STACK_SCREENS = ['viharDetail', 'attendance', 'notifications', 'saints', '
 // Two different apps behind one sign-in: members get Home / Vihar / Top 3 /
 // Profile below; admins never see those tabs — they get the separate admin
 // shell (Dashboard / Vihars / Add / People / Admin) from AdminAppScreens.
-function Session() {
+function Session({ fontsReady }) {
+  const [introDone, setIntroDone] = useState(false);
+  const finishIntro = React.useCallback(() => setIntroDone(true), []);
   const { currentUser, loaded } = useApp();
-  if (!loaded) return <View style={{ flex: 1, backgroundColor: COLORS.cream }} />;
+  if (!loaded || !fontsReady || !introDone) return <LaunchScreen onReady={finishIntro} />;
   if (!currentUser) return <AccountScreen />;
   return canAdmin(currentUser.role)
     ? <AdminShell key={currentUser.id} />
@@ -40,7 +60,6 @@ function Session() {
 }
 
 function MainApp() {
-  const { offline, t } = useApp();
   const [tab, setTab] = useState('home');
   const [stack, setStack] = useState([]); // [{name, params}]
 
@@ -56,9 +75,6 @@ function MainApp() {
   };
   const goBack = () => setStack((s) => s.slice(0, -1));
 
-  const { width, fontScale } = useWindowDimensions();
-  const wideLabels = width / fontScale < 295;
-
   useEffect(() => {
     if (!stack.length) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -70,8 +86,8 @@ function MainApp() {
 
   const current = stack[stack.length - 1];
 
-  const renderTab = () => {
-    switch (tab) {
+  const renderTab = (key = tab) => {
+    switch (key) {
       case 'vihars': return <ViharListScreen navigate={navigate} />;
       case 'top3': return <Top3Screen />;
       case 'profile': return <ProfileScreen navigate={navigate} />;
@@ -93,50 +109,22 @@ function MainApp() {
   };
 
   return (
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={{ flex: 1, backgroundColor: COLORS.card }}>
-      <View style={{ flex: 1 }}>{current ? renderStack() : renderTab()}</View>
-      {offline && <Text accessibilityRole="alert" style={{ color: COLORS.red, padding: 10, fontSize: 16 }}>{t('offline_banner')}</Text>}
-      <View style={styles.tabBar}>
-        {TABS.map((tabDef) => {
-          const active = tab === tabDef.key;
-          return (
-            <TouchableOpacity
-              key={tabDef.key}
-              accessibilityRole="tab"
-              accessibilityLabel={t(tabDef.labelKey)}
-              accessibilityState={{ selected: active }}
-              style={[styles.tabItem, wideLabels && styles.wideTab, active && styles.selected]}
-              onPress={() => { setTab(tabDef.key); setStack([]); }}
-              activeOpacity={0.8}>
-              <Ionicons name={active ? tabDef.iconActive : tabDef.icon} accessible={false} size={27} color={active ? COLORS.primaryDeep : COLORS.muted} />
-              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75} style={[styles.tabLabel, active && { color: COLORS.primaryDeep }]}>{t(tabDef.labelKey)}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-    </SafeAreaView>
+    <TabShell tabs={TABS} active={tab} renderTab={renderTab} select={key => { setTab(key); setStack([]); }}>
+      {current ? renderStack() : null}
+    </TabShell>
   );
 }
 
 export default function App() {
   const [loaded, error] = useFonts({
-    Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Newsreader_400Regular,
+    PlusJakartaSans_700Bold, Manrope_400Regular, Manrope_500Medium, Manrope_700Bold, Mukta_400Regular, Mukta_700Bold,
   });
-  if (!loaded && !error) return <View style={{ flex: 1, backgroundColor: COLORS.cream }} />;
   return (
     <SafeAreaProvider>
       <AppProvider>
         <StatusBar style="dark" />
-        <Session />
+        <Session fontsReady={loaded || !!error} />
       </AppProvider>
     </SafeAreaProvider>
   );
 }
-
-const styles = StyleSheet.create({
-  tabBar: { flexDirection: 'row', flexWrap: 'wrap', backgroundColor: COLORS.card, borderTopWidth: 1, borderTopColor: COLORS.border },
-  tabItem: { width: '25%', minHeight: 74, justifyContent: 'center', alignItems: 'center', paddingVertical: 8, gap: 4, borderTopWidth: 4, borderTopColor: 'transparent' },
-  wideTab: { width: '50%', minHeight: 56, flexDirection: 'row', paddingHorizontal: 4 },
-  selected: { backgroundColor: COLORS.creamLight, borderTopColor: COLORS.primaryDeep },
-  tabLabel: { fontSize: 15, fontFamily: FONTS.medium, color: COLORS.muted, textAlign: 'center', flexShrink: 1 },
-});

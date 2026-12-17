@@ -40,7 +40,7 @@ test('Publishing, visibility, identity and registration survive a restart', asyn
   assert.equal(admin.state.registrations.length, 0);
   assert.equal(admin.state.attendance.length, 0);
   assert.deepEqual(admin.state.sanghs.map(s => s.id), ['SANGH001']);
-  const profile = { name: 'Test Member', mobile: '8000000001', pin: '128997', city: 'Pune', state: 'Maharashtra', role: 'Super Admin' };
+  const profile = { name: 'Test Member', mobile: '8000000001', pin: 'Sample Pass 128997!', city: 'Pune', state: 'Maharashtra', role: 'Super Admin' };
   const user = await call('signup', null, profile);
   const other = await call('signup', null, { ...profile, mobile: '8000000002', name: 'Second Member' });
   await call('login', null, { ...profile, pin: '000000' }, 403);
@@ -56,10 +56,29 @@ test('Publishing, visibility, identity and registration survive a restart', asyn
   await call('vihars', user.token, { ...data, createdBy: admin.currentUserId }, 403);
   await call('vihars', admin.token, { ...data, startDate: '2027-02-30' }, 400);
   await call('vihars', admin.token, { ...data, routeSegments: [{ to: 'Stop', km: -1 }] }, 400);
+  const poll = tag => fetch('http://127.0.0.1:' + server.address().port + '/state', {
+    headers: { Authorization: 'Bearer ' + user.token, ...(tag && { 'If-None-Match': tag }) },
+  });
+  const first = await poll();
+  const tag = first.headers.get('etag');
+  assert.ok(tag);
+  await first.text();
+  const unchanged = await poll(tag);
+  assert.equal(unchanged.status, 304);
+  assert.equal(await unchanged.text(), '');
+  const pins = [[18.52,73.85],[18.53,73.86]];
+  data.routeSegments[0].pins = [[99,0],[0,0]];
+  await call('vihars', admin.token, data, 400);
+  data.routeSegments[0].pins = pins;
   const { id } = await call('vihars', admin.token, data);
+  const changed = await poll(tag);
+  assert.equal(changed.status, 200);
+  assert.notEqual(changed.headers.get('etag'), tag);
+  await changed.text();
   const published = (await call('state', user.token)).state.vihars.find(v => v.id === id);
   assert.equal(published.status, 'active');
   assert.equal(published.distanceKm, 10.5);
+  assert.deepEqual(published.routeSegments[0].pins, pins);
   assert.equal(published.routeSegments[1].from, 'First stop');
   assert.equal(published.createdBy, admin.currentUserId);
   assert.equal(published.schedule, data.schedule);
@@ -83,6 +102,7 @@ test('Publishing, visibility, identity and registration survive a restart', asyn
   await start();
   for (const viewer of [other, admin]) {
     const { state } = await call('state', viewer.token);
+    assert.deepEqual(state.vihars.find(v => v.id === id).routeSegments[0].pins, pins);
     const roster = state.registrations.filter(r => r.viharId === id);
     assert.deepEqual(roster.map(r => r.userId), [admin.currentUserId, user.currentUserId]);
     assert.equal(state.users.find(u => u.id === user.currentUserId).name, profile.name);

@@ -1,7 +1,8 @@
+import Text from '../components/AppText';
 import React, { useMemo, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { View, TouchableOpacity, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { COLORS, FONTS, ROLES, formatDate, formatMonth, todayISO } from '../theme';
+import { COLORS, FONTS, ROLES, canAdmin, formatDate, formatMonth, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
 import { Avatar } from '../components/ui';
 import { Page } from '../components/Accessible';
@@ -9,28 +10,30 @@ import { Page } from '../components/Accessible';
 const PRIMARY_DEEP = COLORS.primaryDeep;
 
 // Screen 5 + Module 10 - Sevak Recognition / Top 3
-export function Top3Screen() {
+export function Top3Screen({ goBack }) {
   const { state, currentUser, t, tp } = useApp();
   const [period, setPeriod] = useState('monthly');
   const today = todayISO();
   const prefix = today.slice(0, period === 'monthly' ? 7 : 4);
   const leaderboard = useMemo(() => {
+    const totals = new Map((state.rankings || []).map(row => [row.userId, row[period]]));
     const days = new Map();
     for (const record of state.attendance) {
-      if (!record.verified || !record.date.startsWith(prefix)) continue;
+      if (!record.date.startsWith(prefix)) continue;
       if (!days.has(record.userId)) days.set(record.userId, new Set());
       days.get(record.userId).add(record.date);
     }
+    if (!state.rankings) for (const [id, dates] of days) totals.set(id, dates.size);
     const roles = [ROLES.SEVAK, ROLES.SANGH_COORDINATOR, ROLES.CITY_COORDINATOR];
     return state.users
-      .filter(user => roles.includes(user.role) && days.has(user.id))
-      .map(user => ({ user, attendanceCount: days.get(user.id).size }))
+      .filter(user => roles.includes(user.role) && totals.get(user.id) > 0)
+      .map(user => ({ user, attendanceCount: totals.get(user.id) }))
       .sort((a, b) => b.attendanceCount - a.attendanceCount)
       .map((entry, index) => ({ ...entry, rank: index + 1 }));
-  }, [state.attendance, state.users, prefix]);
+  }, [state.attendance, state.users, state.rankings, period, prefix]);
 
   return (
-    <Page title={t('top3_title')}>
+    <Page title={t('top3_title')} goBack={goBack}>
       <Text style={styles.intro}>{t('top3_intro')}</Text>
 
       <View style={styles.tabs}>
@@ -56,7 +59,6 @@ export function Top3Screen() {
             <Ionicons name="trophy-outline" size={44} color={PRIMARY_DEEP} />
           </View>
           <Text style={styles.emptyTitle}>{t('top3_empty_title')}</Text>
-          <Text style={styles.emptyBody}>{t('top3_empty_body')}</Text>
         </View>
       ) : (
         <>
@@ -97,12 +99,12 @@ export function Top3Screen() {
 // Module 9 - Seva History
 export function HistoryScreen({ goBack }) {
   const { state, currentUser, userById, t, language } = useApp();
-  const mine = state.attendance.filter(a => a.verified && a.userId === currentUser.id).sort((a, b) => b.date.localeCompare(a.date));
-  const all = state.attendance.filter(a => a.verified).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15);
+  const mine = state.attendance.filter(a => a.userId === currentUser.id).sort((a, b) => b.date.localeCompare(a.date));
+  const all = canAdmin(currentUser.role) ? state.attendance.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15) : [];
 
   return (
     <Page title={t('history_title')} goBack={goBack}>
-      <Text style={styles.intro}>{t('history_intro')}</Text>
+
 
       <Text style={styles.sectionTitle}>{t('my_attendance_title', { count: mine.length })}</Text>
       {mine.length === 0 && (
@@ -111,7 +113,6 @@ export function HistoryScreen({ goBack }) {
             <Ionicons name="calendar-outline" size={44} color={PRIMARY_DEEP} />
           </View>
           <Text style={styles.emptyTitle}>{t('no_seva_yet_title')}</Text>
-          <Text style={styles.emptyBody}>{t('no_seva_yet_body')}</Text>
         </View>
       )}
       {mine.map((a) => {
@@ -140,7 +141,7 @@ export function HistoryScreen({ goBack }) {
         );
       })}
 
-      <Text style={styles.sectionTitle}>{t('recent_community_title')}</Text>
+      {all.length > 0 && <Text style={styles.sectionTitle}>{t('recent_community_title')}</Text>}
       {all.map((a) => (
         <View key={a.id} style={[styles.card, styles.rowCard]}>
           <Avatar name={userById(a.userId)?.name} size={52} color={PRIMARY_DEEP} />
@@ -159,7 +160,7 @@ export function HistoryScreen({ goBack }) {
 
 // Mistral: cream page (Page header), white 12px panels on beige-deep hairlines,
 // 8px controls/tiles, orange-deep selected actions, sunshine top-rank badge,
-// Newsreader display over Inter body. Sizes/touch targets unchanged.
+// Plus Jakarta Sans display over Manrope body. Sizes/touch targets unchanged.
 const styles = StyleSheet.create({
   intro: {
     fontFamily: FONTS.regular,

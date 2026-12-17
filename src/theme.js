@@ -1,10 +1,10 @@
-// VRHub mobile tokens from DESIGN.md. The deeper orange keeps small white
-// action labels readable. Newsreader is the bundled editorial face.
+// Vihar Hub mobile tokens from DESIGN.md. The deeper orange keeps small white
+// action labels readable. Headings use Plus Jakarta Sans.
 export const FONTS = {
-  display: 'Newsreader_400Regular',
-  regular: 'Inter_400Regular',
-  medium: 'Inter_500Medium',
-  bold: 'Inter_600SemiBold',
+  display: 'PlusJakartaSans_700Bold',
+  regular: 'Manrope_400Regular',
+  medium: 'Manrope_500Medium',
+  bold: 'Manrope_700Bold',
 };
 
 export const COLORS = {

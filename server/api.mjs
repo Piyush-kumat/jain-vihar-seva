@@ -1,3 +1,5 @@
+import { regions } from '../src/data/regions.mjs';
+import { day, check, field, viharData } from '../backend/src/rules.mjs';
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
@@ -5,53 +7,16 @@ import { join } from 'node:path';
 import { buildSeedState } from '../src/data/seed.js';
 import { canAdmin, ROLES } from '../src/theme.js';
 
-const day = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 const digest = key => createHash('sha256').update(key).digest('hex');
-function check(condition, message, status = 400) {
-  if (!condition) throw Object.assign(new Error(message), { status });
-}
-function field(value, label, max = 100) {
-  check(typeof value === 'string' && value.trim() && value.length <= max, 'Check ' + label + '.');
-  return value.trim();
-}
 function password(pin) {
   const salt = randomBytes(16).toString('hex');
   return { salt, hash: scryptSync(pin, salt, 32).toString('hex') };
 }
-function viharData(data, sanghs) {
-  const { startDate, endDate, sanghId } = data;
-  for (const date of [startDate, endDate]) {
-    check(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
-      new Date(date).toISOString().slice(0, 10) === date, 'Enter valid dates in YYYY-MM-DD format.');
-  }
-  check(endDate >= startDate && endDate >= day(), 'The end date must be today or later and on or after the start date.');
-  check(sanghs.some(s => s.id === sanghId && s.status === 'approved'), 'Choose a Sangh.');
-  const title = field(data.title, 'the Vihar name', 150);
-  const schedule = field(data.schedule, 'the meeting time and location', 1500);
-  const routeNote = field(data.routeNote || 'See the assembly details above.', 'the route notes', 1500);
-  const startCity = field(data.startCity, 'the starting city');
-  check(Array.isArray(data.routeSegments) && data.routeSegments.length > 0 && data.routeSegments.length <= 100, 'Add a route.');
-  let destination = startCity;
-  let distanceKm = 0;
-  const routeSegments = data.routeSegments.map((segment, index) => {
-    const from = destination;
-    const to = field(segment?.to, 'the destination for day ' + (index + 1));
-    const km = Number(segment.km);
-    check(Number.isFinite(km) && km > 0 && km <= 10000, 'Enter a positive distance for day ' + (index + 1) + '.');
-    distanceKm += km;
-    destination = to;
-    return { day: index + 1, from, to, km };
-  });
-  check(routeSegments.length <= 1 + (Date.parse(endDate) - Date.parse(startDate)) / 86400000, 'The route has more days than the date range.');
-  return { title, startDate, endDate, sanghId, schedule, routeNote, startCity, destination,
-    distanceKm: Number(distanceKm.toFixed(2)), routeSegments };
-}
-
 export function createApi(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const file = join(directory, 'pilot.json');
   function save(db) {
-    writeFileSync(file + '.tmp', JSON.stringify(db), { mode: 0o600 });
+    writeFileSync(file + '.tmp', JSON.stringify(db), { mode: 0o600, flush: true });
     renameSync(file + '.tmp', file);
   }
   if (!existsSync(file)) {
@@ -61,77 +26,124 @@ export function createApi(directory) {
     writeFileSync(join(directory, 'admin.txt'), 'Mobile ' + admin.mobile + '\nPIN ' + pin + '\n', { mode: 0o600 });
     save({ state, credentials: { [admin.id]: password(pin) }, sessions: {}, meta: { cleanStartV1: true } });
   }
-  let db = JSON.parse(readFileSync(file, 'utf8'));
-  // One-time clean start for pilot databases created from the old demo seed:
-  // keep only accounts that really signed up (they hold credentials - the
-  // admin and members who created their own account) and drop every mock
-  // Vihar, saint, announcement, registration and attendance record. The
-  // flag stops this from ever deleting records added afterwards.
-  if (!db.meta?.cleanStartV1) {
-    const keptIds = new Set(Object.keys(db.credentials || {}));
-    db.state.users = db.state.users.filter(u => keptIds.has(u.id));
-    for (const id of Object.keys(db.credentials || {})) if (!keptIds.has(id)) delete db.credentials[id];
-    for (const [key, entry] of Object.entries(db.sessions || {})) if (!keptIds.has(entry.userId)) delete db.sessions[key];
-    db.state.sanghs = buildSeedState().sanghs;
-    db.state.vihars = [];
-    db.state.registrations = [];
-    db.state.attendance = [];
-    db.state.announcements = [];
-    db.state.saints = [];
-    db.state.auditLog = [];
-    db.meta = { ...db.meta, cleanStartV1: true };
-    save(db);
+  const original = readFileSync(file, 'utf8');
+  let db = JSON.parse(original);
+  const { state } = db;
+  for (const key of ['vihars', 'registrations', 'attendance', 'announcements', 'saints', 'auditLog']) {
+    state[key] ??= [];
   }
-  // The admin who publishes a Vihar is its first participant. Backfill any
-  // Vihar published before this rule existed so counts and clocks stay true.
-  let backfilled = false;
-  for (const v of db.state.vihars) {
-    if (v.createdBy && db.state.users.some(u => u.id === v.createdBy) &&
-        !db.state.registrations.some(r => r.viharId === v.id && r.userId === v.createdBy)) {
-      db.state.registrations.push({ id: randomUUID(), userId: v.createdBy, viharId: v.id, createdAt: day() });
-      backfilled = true;
+  if (!db.meta?.cleanStartV1) {
+    // Retire the old numbered fixtures without discarding real published trips.
+    state.users = state.users.filter(u => Object.hasOwn(db.credentials, u.id));
+    for (const [key, prefix] of [['vihars', 'VIHAR'], ['saints', 'SAINT'], ['announcements', 'ANN'], ['auditLog', 'AUD']]) {
+      const fixture = new RegExp('^' + prefix + '[0-9]{3}$');
+      state[key] = state[key].filter(row => !fixture.test(row.id));
+    }
+    state.sanghs = state.sanghs.filter(s => s.id === 'SANGH001' || state.vihars.some(v => v.sanghId === s.id));
+    db.meta = { ...db.meta, cleanStartV1: true };
+  }
+  const users = new Set(state.users.map(u => u.id));
+  const trips = new Map(state.vihars.map(v => [v.id, v]));
+  for (const id of Object.keys(db.credentials)) if (!users.has(id)) delete db.credentials[id];
+  const beforeSessionCleanup = JSON.stringify(db);
+  for (const [key, session] of Object.entries(db.sessions)) {
+    if (!users.has(session.userId) || session.expires <= Date.now()) delete db.sessions[key];
+  }
+  const afterSessionCleanup = JSON.stringify(db);
+  const pair = row => JSON.stringify([row.viharId, row.userId]);
+  const registered = new Set();
+  state.registrations = state.registrations.filter(row => {
+    if (!trips.has(row.viharId) || !users.has(row.userId) || registered.has(pair(row))) return false;
+    registered.add(pair(row));
+    return true;
+  });
+  for (const v of state.vihars) {
+    const row = { userId: v.createdBy, viharId: v.id };
+    if (v.approvalStatus === 'approved' && users.has(v.createdBy) && !registered.has(pair(row))) {
+      state.registrations.push({ ...row, id: randomUUID(), createdAt: day() });
+      registered.add(pair(row));
     }
   }
-  if (backfilled) save(db);
+  const seen = new Set();
+  const today = day();
+  state.attendance = state.attendance.filter(row => {
+    const trip = trips.get(row.viharId);
+    const key = JSON.stringify([row.viharId, row.userId, row.date]);
+    if (!registered.has(pair(row)) || seen.has(key) || !row.date ||
+        row.date < trip.startDate || row.date > trip.endDate || row.date > today) return false;
+    seen.add(key);
+    return true;
+  });
+  const repaired = beforeSessionCleanup !== JSON.stringify(JSON.parse(original)) || afterSessionCleanup !== JSON.stringify(db);
+  if (repaired) {
+    // Preserve an exact private copy before changing historical records.
+    writeFileSync(file + '.before-' + randomUUID(), original, { mode: 0o600, flag: 'wx', flush: true });
+  }
+  if (repaired || beforeSessionCleanup !== afterSessionCleanup) save(db);
   const attempts = new Map();
+  const profiles = new Map(state.users.map(user => [user.id, user]));
+  let revision = randomUUID();
+  function commit(next) {
+    save(next);
+    db = next;
+    revision = randomUUID();
+  }
   function snapshot(user) {
     const { users, vihars, registrations, attendance, announcements, sanghs, saints } = db.state;
     const admin = canAdmin(user.role);
     const today = day();
+    const approved = vihars.filter(v => v.approvalStatus === 'approved');
+    const visible = new Set(approved.map(v => v.id));
     return { currentUserId: user.id, state: {
       users: users.filter(u => admin || u.status === 'approved').map(u => {
         if (admin || u.id === user.id) return u;
         const { id, name, city, role, status } = u;
         return { id, name, city, role, status };
       }),
-      vihars: vihars.filter(v => v.approvalStatus === 'approved').map(v => ({ ...v,
+      vihars: approved.map(v => ({ ...v,
         status: v.endDate < today ? 'completed' : v.startDate <= today ? 'active' : 'planned' })),
-      registrations, attendance, announcements, saints, sanghs: sanghs.filter(s => s.status === 'approved'),
+      registrations: registrations.filter(r => visible.has(r.viharId)),
+      attendance: attendance.filter(a => visible.has(a.viharId)),
+      announcements, saints, sanghs: sanghs.filter(s => s.status === 'approved'),
     }};
   }
 
-  function handle(req, body) {
+  function handle(req, body, res) {
     const route = req.method + ' ' + req.url;
     const now = Date.now();
     const key = digest((req.headers.authorization || '').replace(/^Bearer /, ''));
     const session = db.sessions[key];
-    const actor = session?.expires > now && db.state.users.find(u => u.id === session.userId && u.status === 'approved');
+    const actor = session?.expires > now && profiles.get(session.userId);
     const auth = route === 'POST /login' || route === 'POST /signup';
-    check(auth || actor, 'Please sign in again.', 401);
-    if (route === 'GET /state') return snapshot(actor);
-    const next = structuredClone(db);
-    const state = next.state;
+    check(auth || actor?.status === 'approved', 'Please sign in again.', 401);
+    if (route === 'GET /state') {
+      const tag = '"' + revision + '-' + actor.id + '-' + day() + '"';
+      res.setHeader('ETag', tag);
+      if (req.headers['if-none-match'] === tag) {
+        res.statusCode = 304;
+        return;
+      }
+      return snapshot(actor);
+    }
+    // Copy only collections changed by this request. Publish after the atomic save.
+    const state = { ...db.state };
+    const next = { ...db, state };
+    if (auth || route === 'POST /logout') next.sessions = { ...db.sessions };
     if (auth) {
-      const { mobile, pin } = body;
+      const { mobile, password: pin = body.pin } = body;
       check(typeof mobile === 'string' && /^\d{10}$/.test(mobile), 'Enter a 10-digit mobile number.');
-      check(typeof pin === 'string' && /^\d{6,12}$/.test(pin), 'Use a PIN of 6 to 12 digits.');
-      let user = state.users.find(u => u.mobile === mobile);
+      check(typeof pin === 'string' && pin.trim() && pin.length <= 128, 'Enter your password.');
+      state.users = state.users.slice();
+      const index = state.users.findIndex(u => u.mobile === mobile);
+      let user = state.users[index];
       if (route === 'POST /signup') {
+        check(pin.length >= 6, 'Use at least 6 characters.');
+        check(regions.includes(body.state), 'Choose an Indian state or union territory.');
         check(!user, 'That number is already in use. Sign in instead.', 409);
         user = { id: randomUUID(), name: field(body.name, 'your name'), mobile, city: field(body.city, 'your city'),
           state: field(body.state, 'your state'), role: ROLES.SEVAK, status: 'approved', joinedAt: day() };
         state.users.push(user);
-        next.credentials[user.id] = password(pin);
+        next.credentials = { ...db.credentials, [user.id]: password(pin) };
       } else {
         const attemptsKey = req.socket.remoteAddress;
         const recent = (attempts.get(attemptsKey) || []).filter(t => t > now - 60000);
@@ -139,15 +151,16 @@ export function createApi(directory) {
         attempts.set(attemptsKey, [...recent, now]);
         const stored = user && next.credentials[user.id];
         check(stored && user.status === 'approved' && timingSafeEqual(scryptSync(pin, stored.salt, 32), Buffer.from(stored.hash, 'hex')),
-          'Check your mobile number and PIN.', 403);
+          'Check your mobile number and password.', 403);
         attempts.delete(attemptsKey);
+        user = state.users[index] = { ...user };
       }
       user.lastSignIn = day();
       const token = randomBytes(32).toString('hex');
       for (const [id, entry] of Object.entries(next.sessions)) if (entry.expires <= now) delete next.sessions[id];
       next.sessions[digest(token)] = { userId: user.id, expires: now + 30 * 86400000 };
-      save(next);
-      db = next;
+      commit(next);
+      profiles.set(user.id, user);
       return { token, ...snapshot(user) };
     }
     let id;
@@ -156,9 +169,11 @@ export function createApi(directory) {
     } else if (route === 'POST /vihars') {
       check(canAdmin(actor.role), 'Only admins can publish Vihars.', 403);
       const data = viharData(body, state.sanghs);
-      check(!state.vihars.some(v => v.title === data.title && v.startDate === data.startDate && v.sanghId === data.sanghId),
+      check(!state.vihars.some(v => v.approvalStatus === 'approved' && v.title.trim().toLowerCase() === data.title.toLowerCase() && v.startDate === data.startDate && v.sanghId === data.sanghId),
         'A Vihar with this name and start date already exists for this Sangh.', 409);
       id = randomUUID();
+      state.vihars = state.vihars.slice();
+      state.registrations = state.registrations.slice();
       state.vihars.unshift({ ...data, id, approvalStatus: 'approved', createdBy: actor.id });
       // Publishing counts the admin as a participant from the start: they
       // appear in the roster and can check in without registering.
@@ -172,15 +187,16 @@ export function createApi(directory) {
       const record = { id: randomUUID(), userId: actor.id, viharId: v.id };
       if (route === 'POST /register') {
         check(!registered, 'You are already registered.', 409);
+        state.registrations = state.registrations.slice();
         state.registrations.push({ ...record, createdAt: date });
       } else {
         check(registered && date >= v.startDate, 'Check in during a Vihar you have joined.');
         check(!state.attendance.some(a => matches(a) && a.date === date), 'Already checked in today.', 409);
+        state.attendance = state.attendance.slice();
         state.attendance.unshift({ ...record, date, verified: true });
       }
     } else check(false, 'Unknown request.', 404);
-    save(next);
-    db = next;
+    commit(next);
     return route === 'POST /logout' ? {} : { id, ...snapshot(actor) };
   }
   return createServer(async (req, res) => {
@@ -195,7 +211,7 @@ export function createApi(directory) {
       }
       const body = JSON.parse(raw || '{}');
       check(body && typeof body === 'object', 'Invalid request.');
-      res.end(JSON.stringify(handle(req, body)));
+      res.end(JSON.stringify(handle(req, body, res)));
     } catch (err) {
       res.statusCode = err.status || (err instanceof SyntaxError ? 400 : 500);
       res.end(JSON.stringify({ error: err.status ? err.message : 'Could not process this request.' }));

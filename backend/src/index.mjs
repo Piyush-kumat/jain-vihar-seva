@@ -1,0 +1,123 @@
+import { authenticate, digest } from './auth.mjs';
+import { check, day, viharData } from './rules.mjs';
+
+const json = (data, status=200, headers={}) => Response.json(data, {
+  status, headers: { 'Cache-Control':'private, no-store', ...headers }
+});
+const uuid = () => crypto.randomUUID();
+const admin = role => ['super_admin','state_admin'].includes(role);
+const roles = { super_admin:'Super Admin', state_admin:'State Admin', city_coordinator:'City Coordinator',
+  sangh_coordinator:'Sangh Coordinator', vihar_sevak:'Vihar Sevak', general_user:'General User' };
+
+async function snapshot(db, sql, actor) {
+  const today = day();
+  const privileged = admin(actor.role);
+  const batch = await db.batch([
+    sql(`SELECT u.id,name,city,role,status,
+      (SELECT reference FROM account_refs WHERE user_id=u.id AND user_id=?) accountRef,
+      CASE WHEN u.id=? OR ? THEN mobile END mobile,
+      CASE WHEN u.id=? OR ? THEN state END state,
+      CASE WHEN u.id=? OR ? THEN u.created_at END joinedAt,
+      CASE WHEN u.id=? OR ? THEN p.last_sign_in END lastSignIn
+      FROM users u LEFT JOIN account_passwords p ON p.user_id=u.id WHERE status='approved'`,
+      actor.id,...Array(4).fill([actor.id, Number(privileged)]).flat()),
+    sql(`SELECT id,title,(SELECT count(*) FROM registrations WHERE vihar_id=vihars.id) participants,sangh_id sanghId,start_city startCity,destination,start_date startDate,end_date endDate,
+      approval_status approvalStatus,distance_km distanceKm,schedule,route_note routeNote,created_by createdBy
+      FROM vihars WHERE approval_status='approved' AND status!='cancelled' ORDER BY start_date DESC`),
+    sql(`SELECT r.vihar_id viharId,r.day_number day,r.from_city "from",r.to_city "to",r.distance_km km,r.pins
+      FROM routes r JOIN vihars v ON v.id=r.vihar_id WHERE v.approval_status='approved' ORDER BY r.vihar_id,r.day_number`),
+    sql('SELECT id,vihar_id viharId,user_id userId,created_at createdAt FROM registrations WHERE user_id=? OR ?',actor.id,Number(privileged)),
+    sql('SELECT id,vihar_id viharId,user_id userId,date,verified,punctual FROM attendance WHERE user_id=? OR ? ORDER BY date DESC',actor.id,Number(privileged)),
+    sql('SELECT id,title,body,created_at createdAt,created_by createdBy,audience FROM notifications WHERE is_public=1 ORDER BY created_at DESC'),
+    sql("SELECT id,name,city,state,coordinator,status FROM sanghs WHERE status='approved'"),
+    sql('SELECT id,name,order_name "order",city,note,status FROM saints WHERE status=\'approved\''),
+    sql(`SELECT user_id userId, count(DISTINCT date) annual,
+      count(DISTINCT CASE WHEN date>=? THEN date END) monthly
+      FROM attendance WHERE date>=? AND date<=? GROUP BY user_id`,today.slice(0,7)+'-01',today.slice(0,4)+'-01-01',today),
+  ]);
+  const [users,vihars,routes,registrations,attendance,announcements,sanghs,saints,rankings] = batch.map(x => x.results);
+  for (const u of users) u.role = roles[u.role];
+  for (const a of attendance) { a.punctual = Boolean(a.punctual); a.verified = Boolean(a.verified); }
+  const byId = new Map();
+  for (const v of vihars) {
+    v.status = v.endDate < today ? 'completed' : v.startDate <= today ? 'active' : 'planned';
+    v.routeSegments = [];
+    byId.set(v.id,v);
+  }
+  for (const { viharId, pins, ...segment } of routes) {
+    if (pins) segment.pins = JSON.parse(pins);
+    byId.get(viharId)?.routeSegments.push(segment);
+  }
+  return { currentUserId:actor.id, state:{users,vihars,registrations,attendance,announcements,sanghs,saints,rankings} };
+}
+
+async function handle(request, db) {
+  const sql = (query,...args) => args.length ? db.prepare(query).bind(...args) : db.prepare(query);
+  const path = new URL(request.url).pathname;
+  if (path === '/health' && request.method === 'GET') {
+    check(await sql('SELECT version FROM app_revision WHERE id=1').first(),'Database unavailable.',503);
+    return json({ service:'Vihar Hub', database:'D1', ok:true });
+  }
+  const read = path === '/state';
+  check(['/login','/signup','/state','/logout','/vihars','/register','/attendance'].includes(path), 'Not found.',404);
+  check(request.method === (read ? 'GET' : 'POST'),'Method not allowed.',405);
+  const raw = await request.text();
+  check(raw.length <= 64000,'Request too large.',413);
+  let body;
+  try { body = JSON.parse(raw || '{}'); } catch { check(false,'Invalid request.'); }
+  check(body && typeof body === 'object','Invalid request.');
+  const signingIn = path === '/login' || path === '/signup';
+  const auth = signingIn ? await authenticate(db,sql,body,path === '/signup',request.headers.get('CF-Connecting-IP') || 'local') : null;
+  const key = await digest(auth?.token || (request.headers.get('Authorization') || '').replace(/^Bearer /,''));
+  const actor = await sql(`SELECT u.id,u.role,r.version FROM app_sessions s JOIN users u ON u.id=s.user_id
+    CROSS JOIN app_revision r WHERE s.digest=? AND s.expires>? AND u.status='approved'`, key,Date.now()).first();
+  check(actor,'Please sign in again.',401);
+  const tag = '"' + actor.id + '-' + actor.version + '-' + day() + '"';
+  if (read && request.headers.get('If-None-Match') === tag) return new Response(null,{status:304,headers:{ETag:tag}});
+  if (path === '/logout') {
+    await sql('DELETE FROM app_sessions WHERE digest=?',key).run();
+    return json({});
+  }
+  let id;
+  if (path === '/vihars') {
+    check(admin(actor.role),'Only admins can publish Vihars.',403);
+    const v = viharData(body,(await sql("SELECT id,status FROM sanghs WHERE status='approved'").all()).results);
+    id = uuid();
+    await db.batch([
+      sql(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,approval_status,distance_km,schedule,route_note,created_by)
+        VALUES(?,?,?,?,?,?,?,'approved',?,?,?,?)`,id,v.sanghId,v.title,v.startCity,v.destination,v.startDate,v.endDate,v.distanceKm,v.schedule,v.routeNote,actor.id),
+      sql(`INSERT INTO routes(vihar_id,day_number,from_city,to_city,distance_km,pins)
+        SELECT ?,value->>'day',value->>'from',value->>'to',value->>'km',value->'pins' FROM json_each(?)`,id,JSON.stringify(v.routeSegments)),
+      sql('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)',uuid(),id,actor.id)
+    ]);
+  }
+  if (path === '/register' || path === '/attendance') {
+    const v = await sql("SELECT id,start_date FROM vihars WHERE id=? AND approval_status='approved' AND status!='cancelled' AND end_date>=?",fieldId(body.viharId),day()).first();
+    check(v,'This Vihar is no longer open.');
+    if (path === '/register') {
+      await sql('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)',uuid(),v.id,actor.id).run();
+    } else {
+      check(v.start_date <= day() && await sql('SELECT 1 FROM registrations WHERE user_id=? AND vihar_id=?',actor.id,v.id).first(),'Check in during a Vihar you have joined.');
+      await sql('INSERT INTO attendance(id,vihar_id,user_id,date) VALUES(?,?,?,?)',uuid(),v.id,actor.id,day()).run();
+    }
+  }
+  return json({ ...await snapshot(db,sql,actor), token:auth?.token,id },200,read ? { ETag:tag } : {});
+}
+function fieldId(value) {
+  check(typeof value === 'string' && value.length <= 100,'Choose a Vihar.');
+  return value;
+}
+export default {
+  async fetch(request,env) {
+    try { return await handle(request,env.DB); }
+    catch (error) {
+      if (error.status) return json({error:error.message},error.status);
+      if (/UNIQUE constraint failed/.test(error.message)) {
+        const path = new URL(request.url).pathname;
+        return json({ error: ({ '/register':'You are already registered.', '/attendance':'Already checked in today.',
+          '/signup':'That number is already in use. Sign in instead.' })[path] || 'This Vihar already exists.' },409);
+      }
+      return json({error:'Could not process this request.'},500);
+    }
+  }
+};

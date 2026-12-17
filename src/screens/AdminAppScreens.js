@@ -1,9 +1,11 @@
+import Text from '../components/AppText';
+import { ProfileScreen } from './AdminProfileScreens';
 import React, { useEffect, useState } from 'react';
-import { Alert, BackHandler, Pressable, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { BackHandler, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import TabShell from '../components/TabShell';
 import { Ionicons } from '@expo/vector-icons';
 import { Page } from '../components/Accessible';
-import { Avatar, EmptyState, Field, LanguageSwitcher, PrimaryButton, RoleBadge, SecondaryButton, StatCard } from '../components/ui';
+import { Avatar, EmptyState, Field, PrimaryButton, StatCard } from '../components/ui';
 import { MemberScreen, PublishScreen } from './AdminScreens';
 import { AttendanceScreen, NotificationsScreen, SaintsScreen, SevaksScreen } from './SevaScreens';
 import { HistoryScreen, Top3Screen } from './RecognitionScreens';
@@ -116,7 +118,6 @@ export function AdminDashboardScreen({ navigate }) {
     <Page title={t('dashboard_title')} right={<AdminChip />}>
       <View style={s.heroCard}>
         <Text style={s.heroTitle} accessibilityRole="header">{firstName ? t('namaste_name', { name: firstName }) : t('namaste_plain')}</Text>
-        <Text style={s.body}>{t('dash_body')}</Text>
         <PrimaryButton title={t('add_vihar_btn')} icon="add-circle-outline" onPress={() => navigate('add')} />
       </View>
 
@@ -141,8 +142,7 @@ export function AdminDashboardScreen({ navigate }) {
             onPress={() => navigate('manage', { viharId: featured.id })} />
         </View>
       ) : (
-        <EmptyState icon="footsteps-outline" title={t('home_empty_title')}
-          body={t('dash_empty_body')} />
+        <EmptyState icon="footsteps-outline" title={t('home_empty_title')} />
       )}
 
       <Text style={s.heading} accessibilityRole="header">{t('quick_actions_title')}</Text>
@@ -198,8 +198,8 @@ export function AdminViharsScreen({ navigate }) {
       <Text style={s.heading} accessibilityRole="header">{t('vihars_count_title', { count: shown.length })}</Text>
       {shown.length === 0 && (
         filter === 'all'
-          ? <EmptyState icon="footsteps-outline" title={t('no_vihars_admin_title')} body={t('no_vihars_admin_body')} />
-          : <EmptyState icon="footsteps-outline" title={t('no_vihars_filter_title')} body={t('no_vihars_filter_body')} />
+          ? <EmptyState icon="footsteps-outline" title={t('no_vihars_admin_title')} />
+          : <EmptyState icon="footsteps-outline" title={t('no_vihars_filter_title')} />
       )}
       {shown.map(v => (
         <ViharManageRow key={v.id} v={v} state={state} currentUser={currentUser}
@@ -218,7 +218,7 @@ export function AdminPeopleScreen({ navigate }) {
       <Text style={s.body}>{t('people_intro_body')}</Text>
       <Field label={t('find_member_label')} placeholder={t('find_member_placeholder')} value={query} onChangeText={setQuery} />
       <Text style={s.heading} accessibilityRole="header">{t('members_count_title', { count: results.length })}</Text>
-      {results.length === 0 && <EmptyState icon="people-outline" title={t('no_members_title')} body={t('no_members_body')} />}
+      {results.length === 0 && <EmptyState icon="people-outline" title={t('no_members_title')} />}
       {results.map(u => {
         const joined = state.registrations.filter(r => r.userId === u.id).length;
         const attended = state.attendance.filter(a => a.userId === u.id).length;
@@ -270,7 +270,7 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   const ended = statusKeyOf(v) === 'completed';
   const todayAttended = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
   const roster = state.registrations.filter(r => r.viharId === v.id).map(r => userById(r.userId)).filter(Boolean);
-  const totalKm = (v.routeSegments || []).reduce((sum, r) => sum + (Number(r.km) || 0), 0) || v.distanceKm;
+  const totalKm = v.distanceKm;
   const isErrorMsg = feedback && !feedback.ok;
   async function act(action) {
     setFeedback({ busy: true, ok: true });
@@ -369,67 +369,6 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   );
 }
 
-const ADMIN_LINKS = [
-  { key: 'history', icon: 'document-text-outline', labelKey: 'link_history' },
-  { key: 'attendance', icon: 'checkmark-circle-outline', labelKey: 'link_attendance' },
-  { key: 'top3', icon: 'trophy-outline', labelKey: 'link_top3' },
-  { key: 'notifications', icon: 'notifications-outline', labelKey: 'link_notifications' },
-  { key: 'saints', icon: 'person-circle-outline', labelKey: 'link_saints' },
-  { key: 'sevaks', icon: 'people-outline', labelKey: 'link_sevaks' },
-];
-
-export function AdminProfileScreen({ navigate }) {
-  const { currentUser, state, logout, t } = useApp();
-  const publishedByMe = state.vihars.filter(v => v.createdBy === currentUser?.id).length;
-  const joinedByMe = state.registrations.filter(r => r.userId === currentUser?.id).length;
-  const checkInsByMe = state.attendance.filter(a => a.userId === currentUser?.id).length;
-  const mobile = currentUser?.mobile ? `+91 ${currentUser.mobile}` : '';
-  const location = [currentUser?.city, currentUser?.state].filter(Boolean).join(', ');
-  return (
-    <Page title={t('admin_account_title')} right={<AdminChip />}>
-      <View style={s.card}>
-        <View style={s.row}>
-          <Avatar name={currentUser?.name} size={72} color={COLORS.primaryDeep} />
-          <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            <Text style={s.profileName} accessibilityRole="header">{currentUser?.name}</Text>
-            {!!mobile && <Text style={s.meta}>{mobile}</Text>}
-            {!!location && <Text style={s.meta}>{location}</Text>}
-          </View>
-        </View>
-        <View style={s.badgeRow}><RoleBadge role={currentUser?.role} /></View>
-      </View>
-
-      <View style={s.statsRow}>
-        <StatCard value={publishedByMe} label={t('stat_published_word')} icon="footsteps-outline" />
-        <StatCard value={joinedByMe} label={t('stat_joined_word')} icon="people-outline" />
-        <StatCard value={checkInsByMe} label={t('stat_checkins_word')} icon="checkmark-circle-outline" />
-      </View>
-
-      <PrimaryButton title={t('add_vihar_btn')} icon="add-circle-outline" onPress={() => navigate('add')} />
-
-      <Text style={s.heading} accessibilityRole="header">{t('your_admin_activity_title')}</Text>
-      <View style={s.listCard}>
-        {ADMIN_LINKS.map(({ key, icon, labelKey }, i) => (
-          <Pressable key={key} accessibilityRole="button" accessibilityLabel={t(labelKey)}
-            onPress={() => navigate(key)}
-            style={({ pressed }) => [s.linkRow, i > 0 && s.linkDivider, pressed && s.pressed]}>
-            <Ionicons accessible={false} name={icon} size={26} color={COLORS.primaryDeep} />
-            <Text style={[s.rowTitle, { flex: 1 }]}>{t(labelKey)}</Text>
-            <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.muted} />
-          </Pressable>
-        ))}
-      </View>
-
-      <LanguageSwitcher />
-
-      <SecondaryButton title={t('sign_out_btn')} danger
-        onPress={() => Alert.alert(t('sign_out_confirm_title'), t('sign_out_confirm_body'), [
-          { text: t('cancel'), style: 'cancel' }, { text: t('sign_out_btn'), onPress: logout },
-        ])} />
-    </Page>
-  );
-}
-
 const ADMIN_TABS = [
   { key: 'dashboard', labelKey: 'admin_tab_dashboard', icon: 'home-outline', iconActive: 'home' },
   { key: 'vihars', labelKey: 'admin_tab_vihars', icon: 'footsteps-outline', iconActive: 'footsteps' },
@@ -441,14 +380,9 @@ const ADMIN_TABS = [
 const ADMIN_STACK = ['manage', 'member', 'attendance', 'notifications', 'saints', 'sevaks', 'history', 'top3'];
 
 export function AdminShell() {
-  const { offline, t } = useApp();
   const [tab, setTab] = useState('dashboard');
+  const [draft, setDraft] = useState(0);
   const [stack, setStack] = useState([]);
-  const { width, fontScale } = useWindowDimensions();
-  // Five tabs at 20% each: on narrow phones or large text, shrink icon and
-  // label (bounded) instead of wrapping the bar onto a second row.
-  const compactTabs = width < 360 || width / fontScale < 320;
-
   const navigate = (name, params = {}) => {
     if (ADMIN_TABS.some(t => t.key === name)) {
       setTab(name);
@@ -473,17 +407,18 @@ export function AdminShell() {
 
   const current = stack[stack.length - 1];
 
-  const renderTab = () => {
-    switch (tab) {
+  const renderTab = (key = tab) => {
+    switch (key) {
       case 'vihars': return <AdminViharsScreen navigate={navigate} />;
       case 'add': return (
-        <PublishScreen goBack={() => setTab('dashboard')} onPublished={viharId => {
+        <PublishScreen key={draft} active={tab === 'add' && !current} goBack={() => setTab('dashboard')} onPublished={viharId => {
+          setDraft(n => n + 1);
           setTab('vihars');
           setStack([{ name: 'manage', params: { viharId } }]);
         }} />
       );
       case 'people': return <AdminPeopleScreen navigate={navigate} />;
-      case 'me': return <AdminProfileScreen navigate={navigate} />;
+      case 'me': return <ProfileScreen admin right={<AdminChip />} navigate={navigate} />;
       default: return <AdminDashboardScreen navigate={navigate} />;
     }
   };
@@ -498,40 +433,17 @@ export function AdminShell() {
       case 'saints': return <SaintsScreen goBack={goBack} />;
       case 'sevaks': return <SevaksScreen goBack={goBack} />;
       case 'history': return <HistoryScreen goBack={goBack} />;
-      case 'top3': return <Top3Screen />;
+      case 'top3': return <Top3Screen goBack={goBack} />;
       default: return renderTab();
     }
   };
 
   return (
-    <SafeAreaView edges={['left', 'right', 'bottom']} style={{ flex: 1, backgroundColor: COLORS.card }}>
-      <View style={{ flex: 1 }}>{current ? renderStack() : renderTab()}</View>
-      {offline && <Text accessibilityRole="alert" style={{ color: COLORS.red, padding: 10, fontSize: 16 }}>{t('offline_banner')}</Text>}
-      <View style={shellStyles.tabBar}>
-        {ADMIN_TABS.map((tabDef) => {
-          const active = tab === tabDef.key;
-          return (
-            <TouchableOpacity key={tabDef.key} accessibilityRole="tab" accessibilityLabel={t(tabDef.labelKey)}
-              accessibilityState={{ selected: active }}
-              style={[shellStyles.tabItem, active && shellStyles.selected]}
-              onPress={() => { setTab(tabDef.key); setStack([]); }} activeOpacity={0.8}>
-              <Ionicons name={active ? tabDef.iconActive : tabDef.icon} accessible={false} size={compactTabs ? 24 : 27} color={active ? COLORS.primaryDeep : COLORS.muted} />
-              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.75}
-                style={[shellStyles.tabLabel, { fontSize: compactTabs ? 12 : 14 }, active && { color: COLORS.primaryDeep }]}>{t(tabDef.labelKey)}</Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-    </SafeAreaView>
+    <TabShell tabs={ADMIN_TABS} active={tab} renderTab={renderTab} select={key => { setTab(key); setStack([]); }}>
+      {current ? renderStack() : null}
+    </TabShell>
   );
 }
-
-const shellStyles = StyleSheet.create({
-  tabBar: { flexDirection: 'row', flexWrap: 'wrap', backgroundColor: COLORS.creamLight, borderTopWidth: 1, borderTopColor: COLORS.border },
-  tabItem: { width: '20%', minHeight: 74, justifyContent: 'center', alignItems: 'center', paddingVertical: 8, paddingHorizontal: 2, gap: 4, borderTopWidth: 4, borderTopColor: 'transparent' },
-  selected: { backgroundColor: COLORS.cream, borderTopColor: COLORS.primaryDeep },
-  tabLabel: { fontSize: 14, fontFamily: FONTS.medium, color: COLORS.muted, textAlign: 'center', flexShrink: 1 },
-});
 
 const s = StyleSheet.create({
   card: { padding: 18, borderRadius: 12, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, gap: 10 },
@@ -569,9 +481,6 @@ const s = StyleSheet.create({
   dayDot: { minWidth: 44, minHeight: 44, borderRadius: 999, backgroundColor: COLORS.primaryDeep, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
   dayText: { color: '#FFFFFF', fontFamily: FONTS.bold, fontSize: 17 },
   error: { fontFamily: FONTS.bold, color: COLORS.red, fontSize: 16, lineHeight: 22 },
-  profileName: { fontFamily: FONTS.display, fontSize: 26, lineHeight: 32, letterSpacing: -0.3, color: COLORS.ink },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   listCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 18 },
-  linkRow: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 56, paddingVertical: 12 },
-  linkDivider: { borderTopWidth: 1, borderTopColor: COLORS.border },
 });

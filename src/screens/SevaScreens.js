@@ -1,5 +1,6 @@
+import Text from '../components/AppText';
 import React, { useState } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { View, StyleSheet } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, ROLES, formatDate, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
@@ -86,7 +87,6 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
         <EmptyState
           icon="calendar-outline"
           title={t('no_vihar_checkin_title')}
-          body={t('no_vihar_checkin_body')}
         />
       )}
 
@@ -160,7 +160,6 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
         <EmptyState
           icon="time-outline"
           title={t('no_checkins_title')}
-          body={t('no_checkins_body')}
         />
       )}
 
@@ -197,7 +196,6 @@ export function NotificationsScreen({ goBack, fromTab }) {
         <EmptyState
           icon="notifications-outline"
           title={t('no_updates_title')}
-          body={t('no_updates_body')}
         />
       )}
 
@@ -242,7 +240,6 @@ export function SaintsScreen({ goBack }) {
         <EmptyState
           icon="person-outline"
           title={t('no_profiles_title')}
-          body={t('no_profiles_body')}
         />
       )}
 
@@ -313,7 +310,6 @@ export function SevaksScreen({ goBack }) {
         <EmptyState
           icon="people-outline"
           title={t('no_sevaks_title')}
-          body={t('no_sevaks_body')}
         />
       )}
 

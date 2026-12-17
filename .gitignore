@@ -8,3 +8,13 @@ ios/
 .env
 expo-qr*.png
 dist-test/
+.lavish/
+.env.*
+!.env.example
+pilot.json*
+admin.txt
+.writer.sqlite*
+
+backend/.cloudflare/
+backend/.wrangler/
+backend/.dev.vars*

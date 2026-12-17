@@ -1,5 +1,6 @@
+import Text from './AppText';
 import React from 'react';
-import { View, Text, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, formatDate, todayISO } from '../theme';
@@ -24,7 +25,7 @@ export function Page({ title, right, goBack, children }) {
   return (
     <View style={s.page}>
       <SafeAreaView edges={['top']} style={s.top}>
-        <View style={[s.header, !!stack && s.stacked, wide && s.headerWide]}>
+        <View style={[s.header, !!stack && s.stacked, wide && s.headerWide, narrow && { paddingHorizontal: 14 }]}>
           {goBack && (
             <Pressable accessibilityRole="button" accessibilityLabel={t('back')} onPress={goBack} style={({ pressed }) => [s.back, pressed && s.pressed]}>
               <Ionicons name="chevron-back" accessible={false} size={26} color={INK} />
@@ -115,7 +116,7 @@ const s = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
   },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 10, minHeight: 76, gap: 14 },
+  header: { width: '100%', maxWidth: 720, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 10, minHeight: 76, gap: 14 },
   headerWide: { paddingHorizontal: 28, minHeight: 84 },
   stacked: { flexDirection: 'column', alignItems: 'flex-start', gap: 4 },
   title: {
@@ -127,7 +128,7 @@ const s = StyleSheet.create({
     flexShrink: 1,
   },
   back: { flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingRight: 8, marginLeft: -6 },
-  backText: { fontFamily: FONTS.bold, color: INK, fontSize: 18, fontWeight: '700' },
+  backText: { fontFamily: FONTS.bold, color: INK, fontSize: 18 },
   content: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: 18, gap: 18, paddingBottom: 36 },
   card: {
     backgroundColor: COLORS.card,
