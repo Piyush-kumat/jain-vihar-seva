@@ -166,18 +166,79 @@ export function createApi(directory) {
     let id;
     if (route === 'POST /logout') {
       delete next.sessions[key];
-    } else if (route === 'POST /vihars') {
+    } else if (route === 'POST /vihars' || route === 'POST /vihars/edit') {
       check(canAdmin(actor.role), 'Only admins can publish Vihars.', 403);
-      const data = viharData(body, state.sanghs);
-      check(!state.vihars.some(v => v.approvalStatus === 'approved' && v.title.trim().toLowerCase() === data.title.toLowerCase() && v.startDate === data.startDate && v.sanghId === data.sanghId),
+      const data = viharData(body, state.sanghs, route === 'POST /vihars/edit');
+      const editing = route === 'POST /vihars/edit';
+      if (editing) check(state.vihars.some(v => v.id === body.viharId && v.approvalStatus === 'approved'), 'Vihar not found.', 404);
+      check(!state.vihars.some(v => (!editing || v.id !== body.viharId) && v.approvalStatus === 'approved' && v.title.trim().toLowerCase() === data.title.toLowerCase() && v.startDate === data.startDate && v.sanghId === data.sanghId),
         'A Vihar with this name and start date already exists for this Sangh.', 409);
-      id = randomUUID();
-      state.vihars = state.vihars.slice();
-      state.registrations = state.registrations.slice();
-      state.vihars.unshift({ ...data, id, approvalStatus: 'approved', createdBy: actor.id });
-      // Publishing counts the admin as a participant from the start: they
-      // appear in the roster and can check in without registering.
-      state.registrations.push({ id: randomUUID(), userId: actor.id, viharId: id, createdAt: day() });
+      if (editing) {
+        id = body.viharId;
+        state.vihars = state.vihars.map(v => v.id === id ? { ...v, ...data } : v);
+      } else {
+        id = randomUUID();
+        state.vihars = state.vihars.slice();
+        state.registrations = state.registrations.slice();
+        state.vihars.unshift({ ...data, id, approvalStatus: 'approved', createdBy: actor.id });
+        // Publishing counts the admin as a participant from the start: they
+        // appear in the roster and can check in without registering.
+        state.registrations.push({ id: randomUUID(), userId: actor.id, viharId: id, createdAt: day() });
+      }
+    } else if (route === 'POST /vihars/delete') {
+      check(actor.role === ROLES.SUPER_ADMIN, 'Only super admins can delete Vihars.', 403);
+      check(typeof body.viharId === 'string' && body.viharId.length <= 100, 'Choose a Vihar.');
+      id = body.viharId;
+      check(state.vihars.some(v => v.id === id), 'This Vihar no longer exists.', 404);
+      state.vihars = state.vihars.filter(v => v.id !== id);
+      state.registrations = state.registrations.filter(r => r.viharId !== id);
+      state.attendance = state.attendance.filter(a => a.viharId !== id);
+    } else if (route === 'POST /attendance/admin') {
+      check(canAdmin(actor.role), 'Only admins can manage attendance.', 403);
+      const { viharId, userId, present } = body;
+      check(typeof viharId === 'string' && viharId.trim() && viharId.length <= 100, 'Choose a Vihar.');
+      check(typeof userId === 'string' && userId.trim() && userId.length <= 100, 'Choose a member.');
+      check(typeof present === 'boolean', 'Choose whether the member is present.');
+      const date = day();
+      const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved');
+      check(v, 'Vihar not found.', 404);
+      check(v.startDate <= date && v.endDate >= date, 'Attendance can only be marked during an active Vihar.');
+      const member = state.users.find(u => u.id === userId && u.status === 'approved');
+      check(member, 'Member not found.', 404);
+      check(state.registrations.some(r => r.viharId === v.id && r.userId === member.id), 'This member is not registered for this Vihar.');
+      const matches = a => a.viharId === v.id && a.userId === member.id && a.date === date;
+      const existing = state.attendance.find(matches);
+      if (present) {
+        if (!existing) {
+          const record = { id: randomUUID(), userId: member.id, viharId: v.id, date, verified: true };
+          state.attendance = [record, ...state.attendance];
+          id = record.id;
+        } else {
+          id = existing.id;
+          if (!existing.verified) {
+            state.attendance = state.attendance.slice();
+            state.attendance[state.attendance.indexOf(existing)] = { ...existing, verified: true };
+          }
+        }
+      } else {
+        id = existing?.id ?? null;
+        if (existing) state.attendance = state.attendance.filter(a => !matches(a));
+      }
+    } else if (route === 'POST /saints') {
+      check(canAdmin(actor.role), 'Only admins can add saints.', 403);
+      const name = field(body.name, 'the saint name', 150);
+      const optional = (value, label, max = 150) => {
+        if (value === undefined || value === null) return '';
+        check(typeof value === 'string' && value.length <= max, 'Check ' + label + '.');
+        return value.trim();
+      };
+      const saint = { id: randomUUID(), name,
+        order: optional(body.order, 'the order'),
+        city: optional(body.city, 'the city'),
+        note: optional(body.note, 'the note', 500),
+        status: 'approved' };
+      state.saints = [...state.saints, saint];
+      id = saint.id;
     } else if (route === 'POST /register' || route === 'POST /attendance') {
       const v = state.vihars.find(v => v.id === body.viharId && v.approvalStatus === 'approved');
       const date = day();
@@ -193,7 +254,7 @@ export function createApi(directory) {
         check(registered && date >= v.startDate, 'Check in during a Vihar you have joined.');
         check(!state.attendance.some(a => matches(a) && a.date === date), 'Already checked in today.', 409);
         state.attendance = state.attendance.slice();
-        state.attendance.unshift({ ...record, date, verified: true });
+        state.attendance.unshift({ ...record, date, verified: false });
       }
     } else check(false, 'Unknown request.', 404);
     commit(next);

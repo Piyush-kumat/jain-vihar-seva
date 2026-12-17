@@ -6,6 +6,7 @@ export default defineConfig({
 	worker: {
 		name: "vihar-hub-api",
 		compatibilityDate: "2026-12-08",
+        compatibilityFlags: ["nodejs_compat"],
 		entrypoint,
 		env: {
 			DB: bindings.d1({ id: "5948b054-6884-44ed-a9fe-e81b45b03f31" }),

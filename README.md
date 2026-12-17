@@ -18,13 +18,17 @@ In backend, run `npm ci`, `npm test` and `npm run build`. Review migrations with
 - The interface is available in English, Hindi (हिन्दी) and Marathi (मराठी). Pick a language on the sign-in screen or in **Profile** (admins: **Admin → Admin account**); the choice is saved on the device and applies immediately, including dates. All strings live in `src/i18n.js`.
 - Run `npm test` to exercise account separation, publishing, registration and persistence with temporary data.
 
-Walking distances are estimates from the FOSSGIS public pedestrian routing service. It receives pins when an admin requests a route. Keep usage light and provide a dedicated routing service before scaling.
+Walking distances are estimates from the FOSSGIS public pedestrian routing service. Photon receives place searches. FOSSGIS receives coordinates for route previews. The map loads OpenStreetMap tiles. Keep usage light and provide a dedicated routing service before scaling.
 
 ## Admin and participant workflows
 
 Admins land on Dashboard. Use Add to review the route and publish. The publisher joins automatically and still checks in each day. Open Vihars to manage the roster or People to review a member’s activity.
 
-Members open Vihar to register, then check in during the event. Profile contains attendance, history and notifications. Top 3 ranks eligible members by distinct days with self-reported check-ins. Multiple Vihars on one day count once.
+Members open Vihar to register, then check in during the event. Profile contains attendance, history and notifications. Admins open **Vihars → Manage Vihar** to edit details and mark registered participants present during an active Vihar. Undo removes today’s attendance. Only a Super Admin can delete a Vihar, including its roster and attendance.
+
+Top 3 counts distinct days confirmed by admins in the selected month or year. Ties share rank and skip the next position. Self check-ins await confirmation. Admins add approved profiles from **Admin → Community → Sadhu-Sadhviji**.
+
+See [Better Auth rollout](backend/AUTH.md) before deploying the API. The separate [web console](web/README.md) supports listing and deleting Vihars.
 
 ## Local pilot recovery
 

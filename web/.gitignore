@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars*
+*.log
+
+# Local evidence + reports
+.lavish/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/

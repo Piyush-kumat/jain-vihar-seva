@@ -5,7 +5,7 @@ import { View, Pressable, StyleSheet, Alert, Platform, useWindowDimensions } fro
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS } from '../theme';
 import { useApp } from '../store/AppContext';
-import { Avatar, LanguageSwitcher, PrimaryButton, RoleBadge, SecondaryButton } from '../components/ui';
+import { Avatar, LanguageSwitcher, RoleBadge, SecondaryButton } from '../components/ui';
 import { Page } from '../components/Accessible';
 
 // Profile
@@ -70,7 +70,6 @@ export function ProfileScreen({ navigate, admin = false, right }) {
           ))}
         </View>
       </View>
-      {admin && <PrimaryButton title={t('add_vihar_btn')} icon="add-circle-outline" onPress={() => navigate('add')} />}
       <LanguageSwitcher />
       <LinkGroup title={t('profile_seva')} links={PROFILE_LINKS.slice(0,3)} navigate={navigate} />
       <LinkGroup title={t('profile_community')} links={PROFILE_LINKS.slice(3)} navigate={navigate} />

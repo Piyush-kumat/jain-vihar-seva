@@ -6,13 +6,13 @@ function field(value, label, max = 100) {
   check(typeof value === 'string' && value.trim() && value.length <= max, 'Check ' + label + '.');
   return value.trim();
 }
-function viharData(data, sanghs) {
+function viharData(data, sanghs, editing = false) {
   const { startDate, endDate, sanghId } = data;
   for (const date of [startDate, endDate]) {
     check(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
       new Date(date).toISOString().slice(0, 10) === date, 'Enter valid dates in YYYY-MM-DD format.');
   }
-  check(endDate >= startDate && endDate >= day(), 'The end date must be today or later and on or after the start date.');
+  check(endDate >= startDate && (editing || endDate >= day()), 'The end date must be today or later and on or after the start date.');
   check(sanghs.some(s => s.id === sanghId && s.status === 'approved'), 'Choose a Sangh.');
   const title = field(data.title, 'the Vihar name', 150);
   const schedule = field(data.schedule, 'the meeting time and location', 1500);

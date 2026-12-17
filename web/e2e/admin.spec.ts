@@ -1,0 +1,397 @@
+import { expect, test, type Page } from '@playwright/test';
+
+type User = {
+  id: string;
+  name: string;
+  role: string;
+  mobile?: string;
+};
+
+type Vihar = {
+  id: string;
+  title: string;
+  startCity?: string | null;
+  destination?: string | null;
+  startDate: string;
+  endDate: string;
+  status?: string;
+  participants?: number;
+  distanceKm?: number | null;
+};
+
+const TOKEN = 'test-session-token';
+
+const USERS: User[] = [
+  { id: 'u-admin', name: 'Asha Shah', role: 'Super Admin', mobile: '9876543210' },
+  { id: 'u-seva', name: 'Rohan Mehta', role: 'Seva Coordinator', mobile: '9876500001' },
+];
+
+const VIHARS: Vihar[] = [
+  {
+    id: 'v-1',
+    title: 'Sunrise Yatra',
+    startCity: 'Pune',
+    destination: 'Nashik',
+    startDate: '2026-12-17',
+    endDate: '2026-12-22',
+    status: 'active',
+    participants: 128,
+    distanceKm: 210,
+  },
+  {
+    id: 'v-2',
+    title: 'Monsoon Padyatra',
+    startCity: 'Mumbai',
+    destination: 'Palghar',
+    startDate: '2027-01-10',
+    endDate: '2027-01-14',
+    status: 'planned',
+    participants: 64,
+    distanceKm: 95,
+  },
+  {
+    id: 'v-3',
+    title: 'Winter Sangh',
+    startCity: 'Surat',
+    destination: 'Dharampur',
+    startDate: '2026-11-02',
+    endDate: '2026-11-08',
+    status: 'completed',
+    participants: 42,
+    distanceKm: 130,
+  },
+];
+
+type MockOptions = {
+  userId?: string;
+  vihars?: Vihar[];
+  loginError?: { status: number; message: string };
+  deleteError?: { status: number; message: string };
+};
+
+type MockApi = {
+  state: {
+    loginCalls: number;
+    stateCalls: number;
+    logoutCalls: number;
+    deleteCalls: Array<{ viharId: string; authorization: string | null }>;
+    lastLoginBody: { mobile?: string; password?: string } | null;
+    vihars: Vihar[];
+  };
+  snapshot: () => {
+    currentUserId: string;
+    state: {
+      users: User[];
+      vihars: Vihar[];
+      registrations: unknown[];
+      attendance: unknown[];
+      announcements: unknown[];
+      saints: unknown[];
+      sanghs: Array<{ id: string; name: string; city?: string }>;
+    };
+  };
+};
+
+async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> {
+  const mock: MockApi = {
+    state: {
+      loginCalls: 0,
+      stateCalls: 0,
+      logoutCalls: 0,
+      deleteCalls: [],
+      lastLoginBody: null,
+      vihars: (options.vihars ?? VIHARS).map(vihar => ({ ...vihar })),
+    },
+    snapshot: () => ({
+      currentUserId: options.userId ?? 'u-admin',
+      state: {
+        users: USERS,
+        vihars: mock.state.vihars,
+        registrations: [],
+        attendance: [],
+        announcements: [],
+        saints: [],
+        sanghs: [{ id: 's-1', name: 'Pune Sangh', city: 'Pune' }],
+      },
+    }),
+  };
+
+  const json = (status: number, body: unknown) => ({
+    status,
+    contentType: 'application/json',
+    body: JSON.stringify(body),
+  });
+
+  await page.route(url => url.pathname.startsWith('/api/'), async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace(/^\/api/, '');
+    const method = request.method();
+    const authorization = request.headers()['authorization'] ?? null;
+
+    if (path === '/login' && method === 'POST') {
+      mock.state.loginCalls += 1;
+      mock.state.lastLoginBody = request.postDataJSON() as { mobile?: string; password?: string };
+      if (options.loginError) {
+        return route.fulfill(json(options.loginError.status, { error: options.loginError.message }));
+      }
+      return route.fulfill(json(200, { token: TOKEN, ...mock.snapshot() }));
+    }
+
+    if (authorization !== `Bearer ${TOKEN}`) {
+      return route.fulfill(json(401, { error: 'Your session has expired. Sign in again.' }));
+    }
+
+    if (path === '/state' && method === 'GET') {
+      mock.state.stateCalls += 1;
+      return route.fulfill(json(200, mock.snapshot()));
+    }
+
+    if (path === '/vihars/delete' && method === 'POST') {
+      const body = request.postDataJSON() as { viharId: string };
+      mock.state.deleteCalls.push({ viharId: body.viharId, authorization });
+      if (options.deleteError) {
+        return route.fulfill(json(options.deleteError.status, { error: options.deleteError.message }));
+      }
+      mock.state.vihars = mock.state.vihars.filter(vihar => vihar.id !== body.viharId);
+      return route.fulfill(json(200, mock.snapshot()));
+    }
+
+    if (path === '/logout' && method === 'POST') {
+      mock.state.logoutCalls += 1;
+      return route.fulfill(json(200, { ok: true }));
+    }
+
+    return route.fulfill(json(404, { error: `Unmocked ${method} ${path}` }));
+  });
+
+  return mock;
+}
+
+async function signIn(page: Page, mobile = '9876543210', password = 'correct-horse') {
+  await page.getByLabel('Mobile number').fill(mobile);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await expect(page.getByRole('heading', { name: 'Vihars', level: 1 })).toBeVisible();
+}
+
+function viharRow(page: Page, title: string) {
+  return page.getByRole('row').filter({ hasText: title });
+}
+
+test.describe('Admin console', () => {
+  test('signs in with the mocked API and lists Vihars', async ({ page, isMobile }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+
+    await expect(page.getByRole('heading', { name: 'Run the Vihar list from your browser.' })).toBeVisible();
+    await signIn(page);
+
+    expect(mock.state.loginCalls).toBe(1);
+    expect(mock.state.lastLoginBody).toEqual({ mobile: '9876543210', password: 'correct-horse' });
+    if (!isMobile) await expect(page.getByText('Asha Shah')).toBeVisible();
+    await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
+    await expect(viharRow(page, 'Monsoon Padyatra')).toBeVisible();
+    await expect(viharRow(page, 'Winter Sangh')).toBeVisible();
+    await expect(page.getByRole('row')).toHaveCount(4);
+    await expect(page.getByText('Vihar directory').locator('..').getByText('3', { exact: true })).toBeVisible();
+  });
+
+  test('shows the API error when sign in is rejected', async ({ page }) => {
+    const mock = await mockApi(page, {
+      loginError: { status: 401, message: 'Invalid mobile number or password.' },
+    });
+    await page.goto('/');
+
+    await page.getByLabel('Mobile number').fill('9876543210');
+    await page.getByLabel('Password', { exact: true }).fill('wrong-password');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    await expect(page.getByRole('alert')).toHaveText('Invalid mobile number or password.');
+    expect(mock.state.loginCalls).toBe(1);
+    await expect(page.getByRole('heading', { name: 'Vihars', level: 1 })).toHaveCount(0);
+  });
+
+  test('validates the mobile number before calling the API', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+
+    await page.getByLabel('Mobile number').fill('12345');
+    await page.getByLabel('Password', { exact: true }).fill('secret');
+    await page.getByRole('button', { name: 'Sign in' }).click();
+
+    await expect(page.getByText('Enter a 10-digit mobile number.')).toBeVisible();
+    expect(mock.state.loginCalls).toBe(0);
+  });
+
+  test('filters Vihars by search and status', async ({ page }) => {
+    await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await page.getByPlaceholder('Search Vihar or route').fill('nashik');
+    await expect(page.getByRole('row')).toHaveCount(2);
+    await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
+
+    await page.getByPlaceholder('Search Vihar or route').fill('');
+    await page.getByLabel('Filter by status').selectOption('planned');
+    await expect(viharRow(page, 'Monsoon Padyatra')).toBeVisible();
+    await expect(viharRow(page, 'Sunrise Yatra')).toHaveCount(0);
+    await expect(viharRow(page, 'Winter Sangh')).toHaveCount(0);
+  });
+
+  test('deletes a Vihar after typing DELETE to confirm', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Delete' }).click();
+
+    const dialog = page.getByRole('dialog', { name: 'Delete this Vihar?' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Sunrise Yatra');
+
+    const confirm = dialog.getByRole('button', { name: 'Delete Vihar' });
+    await expect(confirm).toBeDisabled();
+
+    await dialog.getByLabel('Type DELETE to confirm').fill('DEL');
+    await expect(confirm).toBeDisabled();
+
+    await dialog.getByLabel('Type DELETE to confirm').fill('delete');
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('status')).toContainText('“Sunrise Yatra” was deleted.');
+    await expect(viharRow(page, 'Sunrise Yatra')).toHaveCount(0);
+    await expect(viharRow(page, 'Monsoon Padyatra')).toBeVisible();
+    expect(mock.state.deleteCalls).toEqual([{ viharId: 'v-1', authorization: `Bearer ${TOKEN}` }]);
+    expect(mock.state.vihars.map(vihar => vihar.id)).toEqual(['v-2', 'v-3']);
+  });
+
+  test('cancels deletion without sending a request', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Monsoon Padyatra').getByRole('button', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete this Vihar?' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByLabel('Type DELETE to confirm').fill('DELETE');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+    await expect(dialog).toHaveCount(0);
+    await expect(viharRow(page, 'Monsoon Padyatra')).toBeVisible();
+    await expect(page.getByRole('status')).toHaveCount(0);
+    expect(mock.state.deleteCalls).toHaveLength(0);
+  });
+
+  test('closes the delete dialog with Escape without deleting', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Winter Sangh').getByRole('button', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete this Vihar?' });
+    await expect(dialog).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(viharRow(page, 'Winter Sangh')).toBeVisible();
+    expect(mock.state.deleteCalls).toHaveLength(0);
+  });
+
+  test('shows the delete error inside the dialog and keeps the Vihar', async ({ page }) => {
+    const mock = await mockApi(page, {
+      deleteError: { status: 500, message: 'Could not delete right now.' },
+    });
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete this Vihar?' });
+    await dialog.getByLabel('Type DELETE to confirm').fill('DELETE');
+    await dialog.getByRole('button', { name: 'Delete Vihar' }).click();
+
+    await expect(dialog.getByRole('alert')).toHaveText('Could not delete right now.');
+    await expect(dialog).toBeVisible();
+    await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
+    expect(mock.state.deleteCalls).toHaveLength(1);
+  });
+
+  test('locks delete for non Super Admin accounts', async ({ page }) => {
+    await mockApi(page, { userId: 'u-seva' });
+    await page.goto('/');
+    await signIn(page, '9876500001', 'seva-password');
+
+    await expect(viharRow(page, 'Monsoon Padyatra')).toBeVisible();
+    const locked = viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Locked' });
+    await expect(locked).toBeDisabled();
+    await expect(page.getByRole('button', { name: /^Delete / })).toHaveCount(0);
+  });
+
+  test('signs out and returns to the login screen', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+
+    await expect(page.getByRole('heading', { name: 'Run the Vihar list from your browser.' })).toBeVisible();
+    expect(mock.state.logoutCalls).toBe(1);
+    await expect(page.getByRole('heading', { name: 'Vihars', level: 1 })).toHaveCount(0);
+  });
+
+  test('keeps the login and console inside the viewport without page overflow', async ({ page, isMobile }) => {
+    await mockApi(page);
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Run the Vihar list from your browser.' })).toBeVisible();
+
+    const loginOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(loginOverflow, 'login page overflows horizontally').toBeLessThanOrEqual(0);
+
+    await signIn(page);
+    await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
+
+    const consoleOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(consoleOverflow, 'console page overflows horizontally').toBeLessThanOrEqual(0);
+
+    const tableScroller = await page.locator('section .overflow-x-auto').evaluate(element => ({
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    // The directory is table-fixed and fits the viewport at every breakpoint, on a
+    // phone it drops the Dates/Status/Sevaks columns into the Vihar cell instead of
+    // scrolling sideways.
+    expect(tableScroller.scrollWidth).toBeLessThanOrEqual(tableScroller.clientWidth);
+    if (isMobile) {
+      await expect(page.getByRole('columnheader', { name: 'Dates' })).toBeHidden();
+      await expect(page.getByRole('columnheader', { name: 'Status' })).toBeHidden();
+      await expect(page.getByRole('columnheader', { name: 'Vihar' })).toBeVisible();
+    }
+  });
+
+  test('keeps the delete dialog within a mobile viewport', async ({ page, isMobile }) => {
+    test.skip(!isMobile, 'mobile-only layout check');
+    await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Delete' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Delete this Vihar?' });
+    await expect(dialog).toBeVisible();
+
+    const viewport = page.viewportSize();
+    const box = await dialog.boundingBox();
+    expect(viewport).not.toBeNull();
+    expect(box).not.toBeNull();
+    if (!viewport || !box) return;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+  });
+});

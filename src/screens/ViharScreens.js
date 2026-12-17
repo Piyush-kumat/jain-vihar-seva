@@ -1,3 +1,4 @@
+import { RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import React, { useState } from 'react';
 import { View, StyleSheet, Pressable } from 'react-native';
@@ -155,6 +156,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
               <View style={styles.segmentText}>
                 <Text style={styles.segRoute}>{t('route_from_to', { from: r.from, to: r.to })}</Text>
                 <Text style={styles.secondary}>{t('day_km', { day: r.day, km: r.km })}</Text>
+                <RoutePreview pins={r.pins} from={r.from} to={r.to} />
               </View>
             </View>
           ))

@@ -313,9 +313,13 @@ export function AppProvider({ children }) {
     sanghById: id => state?.sanghs?.find(s => s.id === id),
     signIn: (data, signup) => submit(signup ? '/signup' : '/login', data),
     logout,
+    editVihar: data => submit('/vihars/edit', data),
+    deleteVihar: viharId => submit('/vihars/delete', { viharId }),
     createVihar: data => submit('/vihars', data),
     isRegistered: (viharId, userId) => !!state?.registrations?.some(r => r.viharId === viharId && r.userId === userId),
     registerForVihar: viharId => submit('/register', { viharId }),
+    addSaint: data => submit('/saints', data),
+    setPresent: (viharId, userId, present) => submit('/attendance/admin', { viharId, userId, present }),
     markAttendance: viharId => submit('/attendance', { viharId }),
   };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

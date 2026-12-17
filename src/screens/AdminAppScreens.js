@@ -1,11 +1,12 @@
+import { RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import { ProfileScreen } from './AdminProfileScreens';
 import React, { useEffect, useState } from 'react';
-import { BackHandler, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Alert, BackHandler, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import TabShell from '../components/TabShell';
 import { Ionicons } from '@expo/vector-icons';
 import { Page } from '../components/Accessible';
-import { Avatar, EmptyState, Field, PrimaryButton, StatCard } from '../components/ui';
+import { Avatar, EmptyState, Field, PrimaryButton, SecondaryButton, StatCard } from '../components/ui';
 import { MemberScreen, PublishScreen } from './AdminScreens';
 import { AttendanceScreen, NotificationsScreen, SaintsScreen, SevaksScreen } from './SevaScreens';
 import { HistoryScreen, Top3Screen } from './RecognitionScreens';
@@ -62,22 +63,6 @@ function AdminChip() {
   );
 }
 
-function ActionRow({ icon, title, detail, onPress }) {
-  return (
-    <Pressable accessibilityRole="button" accessibilityLabel={title} onPress={onPress}
-      style={({ pressed }) => [s.card, s.row, pressed && s.pressed]}>
-      <View style={s.actionIcon}>
-        <Ionicons accessible={false} name={icon} size={24} color={COLORS.primaryDeep} />
-      </View>
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text style={s.rowTitle}>{title}</Text>
-        {!!detail && <Text style={s.meta}>{detail}</Text>}
-      </View>
-      <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.primaryDeep} />
-    </Pressable>
-  );
-}
-
 function ViharManageRow({ v, state, currentUser, onPress }) {
   const { t, language } = useApp();
   const status = statusOf(v);
@@ -117,8 +102,7 @@ export function AdminDashboardScreen({ navigate }) {
   return (
     <Page title={t('dashboard_title')} right={<AdminChip />}>
       <View style={s.heroCard}>
-        <Text style={s.heroTitle} accessibilityRole="header">{firstName ? t('namaste_name', { name: firstName }) : t('namaste_plain')}</Text>
-        <PrimaryButton title={t('add_vihar_btn')} icon="add-circle-outline" onPress={() => navigate('add')} />
+        <Text style={s.heroTitle} accessibilityRole="header">{[t('jai_jinendra'), firstName].filter(Boolean).join(', ')}</Text>
       </View>
 
       <View style={s.statsRow}>
@@ -144,14 +128,6 @@ export function AdminDashboardScreen({ navigate }) {
       ) : (
         <EmptyState icon="footsteps-outline" title={t('home_empty_title')} />
       )}
-
-      <Text style={s.heading} accessibilityRole="header">{t('quick_actions_title')}</Text>
-      <ActionRow icon="add-circle-outline" title={t('add_a_vihar_title')} detail={t('qa_add_detail')}
-        onPress={() => navigate('add')} />
-      <ActionRow icon="footsteps-outline" title={t('qa_manage_title')} detail={t('qa_manage_detail')}
-        onPress={() => navigate('vihars')} />
-      <ActionRow icon="people-outline" title={t('tab_people_word')} detail={t('qa_people_detail')}
-        onPress={() => navigate('people')} />
 
       {state.vihars.length > 0 && (
         <>
@@ -181,7 +157,6 @@ export function AdminViharsScreen({ navigate }) {
   const shown = filter === 'all' ? state.vihars : state.vihars.filter(v => statusKeyOf(v) === filter);
   return (
     <Page title={t('manage_vihars_title')} right={<AdminChip />}>
-      <PrimaryButton title={t('add_vihar_btn')} icon="add-circle-outline" onPress={() => navigate('add')} />
       <View style={s.switch}>
         {FILTERS.map(f => {
           const selected = filter === f.key;
@@ -254,9 +229,22 @@ function ManageRow({ icon, label, value }) {
 }
 
 export function AdminViharManageScreen({ viharId, navigate, goBack }) {
-  const { state, currentUser, userById, sanghById, isRegistered, registerForVihar, markAttendance, t, language } = useApp();
+  const { state, currentUser, userById, sanghById, isRegistered, registerForVihar, markAttendance, setPresent, deleteVihar, t, language } = useApp();
   const v = state.vihars.find((x) => x.id === viharId && x.approvalStatus === 'approved');
   const [feedback, setFeedback] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  function confirmDelete() {
+    Alert.alert(t('delete_vihar'), t('delete_warning', { name: v.title }), [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('delete_vihar'), style: 'destructive', onPress: async () => {
+        setDeleting(true);
+        const result = await deleteVihar(v.id);
+        setDeleting(false);
+        if (result.ok) goBack();
+        else Alert.alert(t('delete_vihar'), result.error);
+      } },
+    ]);
+  }
   if (!v) {
     return (
       <Page title={t('manage_vihar_title')} goBack={goBack}>
@@ -270,6 +258,23 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   const ended = statusKeyOf(v) === 'completed';
   const todayAttended = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
   const roster = state.registrations.filter(r => r.viharId === v.id).map(r => userById(r.userId)).filter(Boolean);
+  const active = statusKeyOf(v) === 'active';
+  const records = new Map(state.attendance.filter(a => a.viharId === v.id && (!active || a.date === todayISO()))
+    .sort((a,b) => Number(a.verified) - Number(b.verified)).map(a => [a.userId, a]));
+  const presentCount = roster.filter(p => records.get(p.id)?.verified).length;
+  function updateAttendance(person, present) {
+    const save = async () => {
+      setFeedback({ busy: true, ok: true });
+      const result = await setPresent(v.id, person.id, present);
+      setFeedback(null);
+      if (!result.ok) Alert.alert(t('attendance_title'), result.error);
+    };
+    if (present) return save();
+    Alert.alert(t('undo_present'), person.name, [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('undo_present'), style: 'destructive', onPress: save },
+    ]);
+  }
   const totalKm = v.distanceKm;
   const isErrorMsg = feedback && !feedback.ok;
   async function act(action) {
@@ -289,6 +294,7 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         <ManageRow icon="calendar-outline" label={t('dates_word')} value={t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) })} />
         <ManageRow icon="people-outline" label={t('organising_sangh_word')} value={sanghById(v.sanghId)?.name || v.sanghId} />
         <ManageRow icon="time-outline" label={t('assembly_schedule_title')} value={v.schedule || t('schedule_tba')} />
+        <SecondaryButton icon="create-outline" title={t('edit_vihar')} onPress={() => navigate('edit', { vihar: v })} />
       </View>
 
       <View style={s.card}>
@@ -327,13 +333,17 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
 
       <View style={s.card}>
         <Text style={s.heading} accessibilityRole="header">{t('roster_title', { count: roster.length })}</Text>
+        {active && <Text style={s.body} accessibilityLiveRegion="polite">{t('present_total', { n: presentCount, total: roster.length })}</Text>}
         {roster.length === 0 ? (
           <Text style={s.body}>{t('no_roster_body')}</Text>
         ) : roster.map(p => {
-          const attended = state.attendance.some(a => a.viharId === v.id && a.userId === p.id);
+          const record = records.get(p.id);
+          const attended = record?.verified;
+          const label = attended ? t(active ? 'present_today' : 'attended_word') : t(record ? 'awaiting_admin' : 'registered_status_word');
           return (
-            <Pressable key={p.id} accessibilityRole="button"
-              accessibilityLabel={`${p.name}, ${attended ? t('attended_word') : t('registered_status_word')}`}
+            <View key={p.id} style={{ gap: 8 }}>
+            <Pressable accessibilityRole="button"
+              accessibilityLabel={`${p.name}, ${label}`}
               onPress={() => navigate('member', { userId: p.id })}
               style={({ pressed }) => [s.rosterRow, pressed && s.pressed]}>
               <Avatar name={p.name} size={48} color={COLORS.primaryDeep} />
@@ -342,10 +352,16 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
                   {p.name}{v.createdBy === p.id ? ` · ${t('organiser_word')}` : ''}{p.id === currentUser.id ? ` · ${t('you_suffix')}` : ''}
                 </Text>
                 {!!p.city && <Text style={s.meta}>{p.city}</Text>}
-                <Text style={attended ? s.youText : s.meta}>{attended ? t('attended_word') : t('registered_status_word')}</Text>
+                <Text style={attended ? s.youText : s.meta}>{label}</Text>
               </View>
               <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.primaryDeep} />
             </Pressable>
+            {active && (attended
+              ? <SecondaryButton title={t('undo_present')} accessibilityLabel={t('undo_present') + ' · ' + p.name}
+                  disabled={feedback?.busy} onPress={() => updateAttendance(p, false)} />
+              : <PrimaryButton title={t('mark_present')} accessibilityLabel={t('mark_present') + ' · ' + p.name}
+                  disabled={feedback?.busy} onPress={() => updateAttendance(p, true)} />)}
+            </View>
           );
         })}
       </View>
@@ -360,11 +376,16 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
             <View style={{ flex: 1, minWidth: 0 }}>
               <Text style={s.rowTitle}>{t('route_from_to', { from: r.from, to: r.to })}</Text>
               <Text style={s.meta}>{t('day_km', { day: r.day, km: r.km })}</Text>
+                <RoutePreview pins={r.pins} from={r.from} to={r.to} />
             </View>
           </View>
         ))}
         {!!v.routeNote && <Text style={s.meta}>{v.routeNote}</Text>}
       </View>
+      {currentUser.role === 'Super Admin' && (
+        <SecondaryButton danger icon="trash-outline" title={t('delete_vihar')}
+          disabled={deleting || feedback?.busy} onPress={confirmDelete} />
+      )}
     </Page>
   );
 }
@@ -377,7 +398,7 @@ const ADMIN_TABS = [
   { key: 'me', labelKey: 'admin_word', icon: 'shield-outline', iconActive: 'shield-checkmark' },
 ];
 
-const ADMIN_STACK = ['manage', 'member', 'attendance', 'notifications', 'saints', 'sevaks', 'history', 'top3'];
+const ADMIN_STACK = ['manage', 'edit', 'member', 'attendance', 'notifications', 'saints', 'sevaks', 'history', 'top3'];
 
 export function AdminShell() {
   const [tab, setTab] = useState('dashboard');
@@ -426,6 +447,7 @@ export function AdminShell() {
   const renderStack = () => {
     const p = current.params || {};
     switch (current.name) {
+      case 'edit': return <PublishScreen active initial={p.vihar} goBack={goBack} onPublished={goBack} />;
       case 'manage': return <AdminViharManageScreen viharId={p.viharId} navigate={navigate} goBack={goBack} />;
       case 'member': return <MemberScreen userId={p.userId} goBack={goBack} navigate={navigate} />;
       case 'attendance': return <AttendanceScreen goBack={goBack} navigate={navigate} />;

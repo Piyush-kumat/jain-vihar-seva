@@ -1,5 +1,5 @@
-import { authenticate, digest } from './auth.mjs';
-import { check, day, viharData } from './rules.mjs';
+import { authenticate, createAuth } from './auth.mjs';
+import { check, day, field, viharData } from './rules.mjs';
 
 const json = (data, status=200, headers={}) => Response.json(data, {
   status, headers: { 'Cache-Control':'private, no-store', ...headers }
@@ -33,7 +33,7 @@ async function snapshot(db, sql, actor) {
     sql('SELECT id,name,order_name "order",city,note,status FROM saints WHERE status=\'approved\''),
     sql(`SELECT user_id userId, count(DISTINCT date) annual,
       count(DISTINCT CASE WHEN date>=? THEN date END) monthly
-      FROM attendance WHERE date>=? AND date<=? GROUP BY user_id`,today.slice(0,7)+'-01',today.slice(0,4)+'-01-01',today),
+      FROM attendance WHERE verified=1 AND date>=? AND date<=? GROUP BY user_id`,today.slice(0,7)+'-01',today.slice(0,4)+'-01-01',today),
   ]);
   const [users,vihars,routes,registrations,attendance,announcements,sanghs,saints,rankings] = batch.map(x => x.results);
   for (const u of users) u.role = roles[u.role];
@@ -51,7 +51,7 @@ async function snapshot(db, sql, actor) {
   return { currentUserId:actor.id, state:{users,vihars,registrations,attendance,announcements,sanghs,saints,rankings} };
 }
 
-async function handle(request, db) {
+async function handle(request, db, secret) {
   const sql = (query,...args) => args.length ? db.prepare(query).bind(...args) : db.prepare(query);
   const path = new URL(request.url).pathname;
   if (path === '/health' && request.method === 'GET') {
@@ -59,37 +59,89 @@ async function handle(request, db) {
     return json({ service:'Vihar Hub', database:'D1', ok:true });
   }
   const read = path === '/state';
-  check(['/login','/signup','/state','/logout','/vihars','/register','/attendance'].includes(path), 'Not found.',404);
+  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/register','/attendance','/attendance/admin','/saints'].includes(path), 'Not found.',404);
   check(request.method === (read ? 'GET' : 'POST'),'Method not allowed.',405);
   const raw = await request.text();
   check(raw.length <= 64000,'Request too large.',413);
   let body;
   try { body = JSON.parse(raw || '{}'); } catch { check(false,'Invalid request.'); }
   check(body && typeof body === 'object','Invalid request.');
+  const identity = createAuth(db, secret);
   const signingIn = path === '/login' || path === '/signup';
-  const auth = signingIn ? await authenticate(db,sql,body,path === '/signup',request.headers.get('CF-Connecting-IP') || 'local') : null;
-  const key = await digest(auth?.token || (request.headers.get('Authorization') || '').replace(/^Bearer /,''));
-  const actor = await sql(`SELECT u.id,u.role,r.version FROM app_sessions s JOIN users u ON u.id=s.user_id
-    CROSS JOIN app_revision r WHERE s.digest=? AND s.expires>? AND u.status='approved'`, key,Date.now()).first();
+  const auth = signingIn ? await authenticate(identity,db,sql,body,path === '/signup',request.headers.get('CF-Connecting-IP') || 'local') : null;
+  const headers = new Headers({ authorization: request.headers.get('Authorization') || '' });
+  const userId = auth?.id || (await identity.api.getSession({ headers }))?.user.id;
+  check(userId,'Please sign in again.',401);
+  const actor = await sql(`SELECT u.id,u.role,r.version FROM users u
+    CROSS JOIN app_revision r WHERE u.id=? AND u.status='approved'`, userId).first();
   check(actor,'Please sign in again.',401);
   const tag = '"' + actor.id + '-' + actor.version + '-' + day() + '"';
   if (read && request.headers.get('If-None-Match') === tag) return new Response(null,{status:304,headers:{ETag:tag}});
   if (path === '/logout') {
-    await sql('DELETE FROM app_sessions WHERE digest=?',key).run();
+    await identity.api.signOut({ headers });
     return json({});
   }
   let id;
-  if (path === '/vihars') {
+  if (path === '/vihars' || path === '/vihars/edit') {
     check(admin(actor.role),'Only admins can publish Vihars.',403);
-    const v = viharData(body,(await sql("SELECT id,status FROM sanghs WHERE status='approved'").all()).results);
-    id = uuid();
-    await db.batch([
+    const v = viharData(body,(await sql("SELECT id,status FROM sanghs WHERE status='approved'").all()).results, path === '/vihars/edit');
+    const editing = path === '/vihars/edit';
+    id = editing ? fieldId(body.viharId) : uuid();
+    if (editing) check(await sql("SELECT id FROM vihars WHERE id=? AND approval_status='approved' AND status!='cancelled'",id).first(),'Vihar not found.',404);
+    const writes = editing ? [
+      sql('UPDATE vihars SET sangh_id=?,title=?,start_city=?,destination=?,start_date=?,end_date=?,distance_km=?,schedule=?,route_note=? WHERE id=?',
+        v.sanghId,v.title,v.startCity,v.destination,v.startDate,v.endDate,v.distanceKm,v.schedule,v.routeNote,id),
+      sql('DELETE FROM routes WHERE vihar_id=?',id)
+    ] : [
       sql(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,approval_status,distance_km,schedule,route_note,created_by)
         VALUES(?,?,?,?,?,?,?,'approved',?,?,?,?)`,id,v.sanghId,v.title,v.startCity,v.destination,v.startDate,v.endDate,v.distanceKm,v.schedule,v.routeNote,actor.id),
+      sql('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)',uuid(),id,actor.id)
+    ];
+    await db.batch([...writes,
       sql(`INSERT INTO routes(vihar_id,day_number,from_city,to_city,distance_km,pins)
         SELECT ?,value->>'day',value->>'from',value->>'to',value->>'km',value->'pins' FROM json_each(?)`,id,JSON.stringify(v.routeSegments)),
-      sql('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)',uuid(),id,actor.id)
     ]);
+  }
+  if (path === '/vihars/delete') {
+    check(actor.role === 'super_admin','Only super admins can delete Vihars.',403);
+    id = fieldId(body.viharId);
+    const v = await sql('SELECT id FROM vihars WHERE id=?',id).first();
+    check(v,'This Vihar no longer exists.',404);
+    await db.batch([
+      sql('DELETE FROM attendance WHERE vihar_id=?',id),
+      sql('DELETE FROM registrations WHERE vihar_id=?',id),
+      sql('DELETE FROM routes WHERE vihar_id=?',id),
+      sql('DELETE FROM vihars WHERE id=?',id)
+    ]);
+  }
+  if (path === '/attendance/admin') {
+    check(admin(actor.role),'Only admins can mark attendance.',403);
+    check(typeof body.present === 'boolean','Choose whether to mark attendance.');
+    id = fieldId(body.viharId);
+    check(typeof body.userId === 'string' && body.userId.length <= 100,'Choose a person.');
+    const today = day();
+    const v = await sql(`SELECT id FROM vihars WHERE id=? AND approval_status='approved'
+      AND status!='cancelled' AND start_date<=? AND end_date>=?`,id,today,today).first();
+    check(v,'Attendance can only be marked during an active Vihar.');
+    const registered = await sql(`SELECT 1 FROM registrations r JOIN users u ON u.id=r.user_id
+      WHERE r.vihar_id=? AND r.user_id=? AND u.status='approved'`,id,body.userId).first();
+    check(registered,'Only approved registered people can be marked.');
+    if (body.present) {
+      await sql(`INSERT INTO attendance(id,vihar_id,user_id,date,verified,verified_by,verified_at)
+        VALUES(?,?,?,?,1,?,?) ON CONFLICT(vihar_id,user_id,date)
+        DO UPDATE SET verified=1,verified_by=excluded.verified_by,verified_at=excluded.verified_at`,
+        uuid(),id,body.userId,today,actor.id,new Date().toISOString()).run();
+    } else {
+      await sql('DELETE FROM attendance WHERE vihar_id=? AND user_id=? AND date=?',id,body.userId,today).run();
+    }
+  }
+  if (path === '/saints') {
+    check(admin(actor.role),'Only admins can add saints.',403);
+    const name = field(body.name,'the saint name',150);
+    id = uuid();
+    await sql(`INSERT INTO saints(id,name,order_name,city,note,status) VALUES(?,?,?,?,?,'approved')`,
+      id,name,optionalText(body.order,'the order',100),optionalText(body.city,'the city',100),
+      optionalText(body.note,'the note',1500)).run();
   }
   if (path === '/register' || path === '/attendance') {
     const v = await sql("SELECT id,start_date FROM vihars WHERE id=? AND approval_status='approved' AND status!='cancelled' AND end_date>=?",fieldId(body.viharId),day()).first();
@@ -107,11 +159,16 @@ function fieldId(value) {
   check(typeof value === 'string' && value.length <= 100,'Choose a Vihar.');
   return value;
 }
+function optionalText(value, label, max) {
+  if (value === undefined || value === null) return null;
+  check(typeof value === 'string','Check ' + label + '.');
+  return value.trim() ? field(value,label,max) : null;
+}
 export default {
   async fetch(request,env) {
-    try { return await handle(request,env.DB); }
+    try { return await handle(request,env.DB,env.BETTER_AUTH_SECRET); }
     catch (error) {
-      if (error.status) return json({error:error.message},error.status);
+      if (Number.isInteger(error.status)) return json({error:error.message},error.status);
       if (/UNIQUE constraint failed/.test(error.message)) {
         const path = new URL(request.url).pathname;
         return json({ error: ({ '/register':'You are already registered.', '/attendance':'Already checked in today.',

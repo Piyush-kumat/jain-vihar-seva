@@ -1,3 +1,4 @@
+import { rankSevaks } from '../data/rankings.mjs';
 import Text from '../components/AppText';
 import React, { useMemo, useState } from 'react';
 import { View, TouchableOpacity, StyleSheet } from 'react-native';
@@ -14,23 +15,9 @@ export function Top3Screen({ goBack }) {
   const { state, currentUser, t, tp } = useApp();
   const [period, setPeriod] = useState('monthly');
   const today = todayISO();
-  const prefix = today.slice(0, period === 'monthly' ? 7 : 4);
-  const leaderboard = useMemo(() => {
-    const totals = new Map((state.rankings || []).map(row => [row.userId, row[period]]));
-    const days = new Map();
-    for (const record of state.attendance) {
-      if (!record.date.startsWith(prefix)) continue;
-      if (!days.has(record.userId)) days.set(record.userId, new Set());
-      days.get(record.userId).add(record.date);
-    }
-    if (!state.rankings) for (const [id, dates] of days) totals.set(id, dates.size);
-    const roles = [ROLES.SEVAK, ROLES.SANGH_COORDINATOR, ROLES.CITY_COORDINATOR];
-    return state.users
-      .filter(user => roles.includes(user.role) && totals.get(user.id) > 0)
-      .map(user => ({ user, attendanceCount: totals.get(user.id) }))
-      .sort((a, b) => b.attendanceCount - a.attendanceCount)
-      .map((entry, index) => ({ ...entry, rank: index + 1 }));
-  }, [state.attendance, state.users, state.rankings, period, prefix]);
+  const leaderboard = useMemo(() => rankSevaks(state,
+    [ROLES.SEVAK, ROLES.SANGH_COORDINATOR, ROLES.CITY_COORDINATOR], period, today),
+    [state, period, today]);
 
   return (
     <Page title={t('top3_title')} goBack={goBack}>
@@ -64,7 +51,7 @@ export function Top3Screen({ goBack }) {
         <>
           <Text style={styles.sectionTitle}>{t('rankings_title')}</Text>
           {leaderboard.map((entry) => {
-            const isTop3 = entry.rank <= 3;
+            const isTop3 = entry.attendanceCount > 0 && entry.rank <= 3;
             const isYou = entry.user.id === currentUser?.id;
             return (
               <View
@@ -128,7 +115,7 @@ export function HistoryScreen({ goBack }) {
               <Text style={styles.meta}>{formatDate(a.date, language)}</Text>
               <View style={styles.verifiedRow}>
                 <Ionicons name="checkmark-circle" size={20} color={COLORS.green} />
-                <Text style={styles.verifiedText}>{t('verified_word')}</Text>
+                <Text style={styles.verifiedText}>{t(a.verified ? 'verified_word' : 'awaiting_admin')}</Text>
                 {a.punctual && (
                   <>
                     <Ionicons name="time-outline" size={20} color={COLORS.muted} />

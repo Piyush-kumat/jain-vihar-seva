@@ -1,11 +1,10 @@
 import Text from './AppText';
 import React, { useEffect, useRef, useState } from 'react';
-import { Linking, Modal, Pressable, StyleSheet, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { ActivityIndicator, Keyboard, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { COLORS, FONTS } from '../theme';
+import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
-import { PrimaryButton, SecondaryButton } from './ui';
+import { Field, SecondaryButton } from './ui';
 
 const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
@@ -14,8 +13,8 @@ const html = `<!doctype html><meta name="viewport" content="width=device-width,i
 <script>
 const send = x => window.ReactNativeWebView.postMessage(JSON.stringify(x));
 if (!window.L) send('error');
-const map = L.map('map',{attributionControl:false}).setView([20.59,78.96],5);
-L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19}).addTo(map);
+const map = L.map('map',{zoomControl:false,dragging:false,touchZoom:false,doubleClickZoom:false,scrollWheelZoom:false,keyboard:false}).setView([20.59,78.96],5);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
 const layer = L.layerGroup().addTo(map);
 window.draw = (pins,line) => {
   layer.clearLayers();
@@ -26,81 +25,133 @@ window.draw = (pins,line) => {
   pins.forEach((p,i)=>L.circleMarker(p,{radius:9,color:'white',fillColor:i?'#cc3a05':'#181818',fillOpacity:1}).addTo(layer));
   if(pins.length===1 && map.getZoom()<12) map.setView(pins[0],14);
 };
-map.on('click',e=>send([e.latlng.lat,e.latlng.wrap().lng]));
 send('ready');
 </script>`;
 
-let nextRequest = 0;
-export default function WalkingMap({ start, onClose, onSave }) {
+export function PlaceField({ label, value, onChange }) {
   const { t } = useApp();
-  const view = useRef(null);
-  const [ready, setReady] = useState(false);
-  const [pins, setPins] = useState(start ? [start] : []);
-  const [result, setResult] = useState(null);
-  const [failed, setFailed] = useState(false);
+  const [focused, focus] = useState(false);
+  const [items, setItems] = useState([]);
+  const [error, setError] = useState(false);
+  const query = value.trim();
   useEffect(() => {
-    if (ready) view.current?.injectJavaScript(`window.draw(${JSON.stringify(pins)},${JSON.stringify(result?.line || null)});true;`);
-  }, [pins, result, ready]);
-  useEffect(() => {
-    if (pins.length !== 2) return;
+    setItems([]);
+    setError(false);
+    if (!focused || query.length < 2) return;
     const controller = new AbortController();
-    const delay = Math.max(0, nextRequest - Date.now());
+    let stale = false;
+    const timeout = setTimeout(() => controller.abort(), 12000);
     const timer = setTimeout(async () => {
-      nextRequest = Date.now() + 1100;
+      try {
+        const response = await fetch('https://photon.komoot.io/api/?limit=8&lat=19&lon=74&q=' + encodeURIComponent(query), { signal: controller.signal });
+        if (!response.ok) throw Error();
+        const { features } = await response.json();
+        const places = features.map(({ properties: p, geometry }) => {
+          const [lng, lat] = geometry.coordinates;
+          const title = [...new Set([p.name, p.street, p.locality, p.city, p.district, p.state, p.country].filter(Boolean))].join(', ');
+          return { title, point: [lat, lng], india: p.countrycode === 'IN' };
+        }).filter(p => p.title && p.point.every(Number.isFinite))
+          .sort((a,b) => Number(b.india) - Number(a.india)).slice(0,5);
+        if (!stale) {
+          setItems(places);
+          setError(!places.length);
+        }
+      } catch { if (!stale) setError(true); }
+      finally { clearTimeout(timeout); }
+    }, 450);
+    return () => { stale = true; clearTimeout(timer); clearTimeout(timeout); controller.abort(); };
+  }, [query, focused]);
+  return <View>
+    <Field label={label} maxLength={100} value={value} autoCorrect={false} onFocus={() => focus(true)}
+      onBlur={() => focus(false)} onChangeText={text => onChange(text, null)} />
+    {focused && items.map(({ title, point }, i) => (
+      <Pressable key={i} accessibilityRole="button" style={s.option} onPress={() => {
+        focus(false);
+        Keyboard.dismiss();
+        onChange(title.slice(0,100), point);
+      }}><Text style={s.text}>{title}</Text></Pressable>
+    ))}
+    {focused && error && <Text style={s.text}>{t('place_missing')}</Text>}
+  </View>;
+}
+
+let nextRequest = 0;
+// Only reserve a request slot once the timer fires. Unmounted days leave no backlog.
+function scheduleRoute(run) {
+  let timer;
+  function start() {
+    const wait = nextRequest - Date.now();
+    if (wait > 0) { timer = setTimeout(start, wait); return; }
+    nextRequest = Date.now() + 1100;
+    run();
+  }
+  start();
+  return () => clearTimeout(timer);
+}
+const cache = new Map();
+export function RoutePreview({ pins, onDistance, from, to }) {
+  const { t } = useApp();
+  const [attempt, retry] = useState(0);
+  const valid = Array.isArray(pins) && pins.length === 2 && pins.every(p =>
+    Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180);
+  const key = valid ? JSON.stringify(pins) : null;
+  if (!key) {
+    if (!from || !to) return null;
+    return <SecondaryButton icon="map-outline" title={t('open_route')} onPress={() =>
+      Linking.openURL('https://www.google.com/maps/dir/?api=1&travelmode=walking&origin=' +
+        encodeURIComponent(from) + '&destination=' + encodeURIComponent(to))} />;
+  }
+  return <MapLine key={key + attempt} pairKey={key} onDistance={onDistance} retry={() => retry(n => n + 1)} />;
+}
+
+function MapLine({ pairKey, onDistance, retry }) {
+  const { t } = useApp();
+  const [result, setResult] = useState(null);
+  const [failed, fail] = useState(false);
+  const callback = useRef(onDistance);
+  callback.current = onDistance;
+  useEffect(() => {
+    let stale = false;
+    const controller = new AbortController();
+    function show(data) {
+      if (stale) return;
+      setResult(data);
+      callback.current?.(data.km);
+    }
+    if (cache.has(pairKey)) { show(cache.get(pairKey)); return; }
+    const cancel = scheduleRoute(async () => {
       const timeout = setTimeout(() => controller.abort(), 15000);
       try {
-        const pair = pins.map(([lat, lng]) => lng + ',' + lat).join(';');
+        const pair = JSON.parse(pairKey).map(([lat,lng]) => lng + ',' + lat).join(';');
         const response = await fetch('https://routing.openstreetmap.de/routed-foot/route/v1/driving/' + pair + '?overview=simplified&geometries=geojson', {
           headers: { 'User-Agent': 'ViharHub/1.1 (Jain Vihar Seva)' }, signal: controller.signal,
         });
         const data = await response.json();
         const route = data.routes?.[0];
         if (!response.ok || !(route?.distance >= 5) || data.waypoints.some(p => p.distance > 100)) throw Error();
-        const line = route.geometry.coordinates.map(([x,y]) => [y,x]);
-        if (!controller.signal.aborted) setResult({ km: (route.distance / 1000).toFixed(2), line });
-      } catch {
-        if (!cancelled) setFailed(true);
-      } finally { clearTimeout(timeout); }
-    }, delay);
-    let cancelled = false;
-    return () => { cancelled = true; clearTimeout(timer); controller.abort(); };
-  }, [pins]);
-  return (
-    <Modal animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={s.page}>
-        <View style={s.bar}>
-          <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10}><Text style={s.link}>{t('back')}</Text></Pressable>
-          <Text style={s.title}>{failed ? t('map_error') : result ? t('map_estimate') + ' · ' + result.km + ' km' : t(['map_start','map_end','please_wait_btn'][pins.length])}</Text>
-        </View>
-        <WebView ref={view} source={{ html }} originWhitelist={['*']} applicationNameForUserAgent="ViharHub/1.1"
-          onError={() => setFailed(true)}
-          onMessage={({ nativeEvent }) => {
-            const value = JSON.parse(nativeEvent.data);
-            if (value === 'ready') setReady(true);
-            else if (value === 'error') setFailed(true);
-            else if (Array.isArray(value) && value.length === 2 && value.every(Number.isFinite))
-              setPins(old => old.length < 2 ? [...old, value] : old);
-          }} />
-        <View style={s.footer}>
-          <Text style={s.note}>{t('map_privacy')}</Text>
-          <View style={s.bar}>
-            <Text accessibilityRole="link" onPress={() => Linking.openURL('https://www.openstreetmap.org/copyright')}>© OpenStreetMap contributors</Text>
-            <Text accessibilityRole="link" onPress={() => Linking.openURL('https://www.openstreetmap.org/fixthemap')}>Fix the map</Text>
-          </View>
-          <View style={s.bar}>
-            <SecondaryButton title={t('map_reset')} onPress={() => { setFailed(false); setResult(null); setPins(start ? [start] : []); }} />
-            <PrimaryButton style={{ flex: 1 }} title={t('map_use')} disabled={!result} onPress={() => onSave({ km: result.km, pins })} />
-          </View>
-        </View>
-      </SafeAreaView>
-    </Modal>
-  );
+        const line = route.geometry.coordinates.map(([x,y]) => [Number(y),Number(x)]);
+        const value = { km: (route.distance / 1000).toFixed(2), line };
+        if (cache.size >= 50) cache.delete(cache.keys().next().value);
+        cache.set(pairKey, value);
+        show(value);
+      } catch { if (!stale) fail(true); }
+      finally { clearTimeout(timeout); }
+    });
+    return () => { stale = true; cancel(); controller.abort(); };
+  }, [pairKey]);
+  if (failed) return <SecondaryButton title={t('retry_map')} onPress={retry} />;
+  if (!result) return <ActivityIndicator accessibilityLabel={t('please_wait_btn')} />;
+  return <View style={{ marginTop: 10 }}>
+    <View style={{ width: '100%', aspectRatio: 1, borderRadius: 16, overflow: 'hidden' }}>
+      <WebView originWhitelist={['*']} source={{ html }} scrollEnabled={false}
+        applicationNameForUserAgent="ViharHub/1.1"
+        injectedJavaScript={`if(window.draw)window.draw(${pairKey},${JSON.stringify(result.line)});true;`}
+        onError={() => fail(true)} onMessage={e => { if (e.nativeEvent.data === '"error"') fail(true); }} />
+    </View>
+    <Text style={s.text}>{t('map_estimate')} · {result.km} km</Text>
+  </View>;
 }
 const s = StyleSheet.create({
-  page: { flex: 1, backgroundColor: COLORS.creamLight },
-  bar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12, justifyContent: 'space-between', padding: 12 },
-  title: { flex: 1, fontFamily: FONTS.medium, fontSize: 17, color: COLORS.ink },
-  link: { color: COLORS.primaryDeep, fontFamily: FONTS.bold, paddingVertical: 10 },
-  footer: { paddingTop: 8 },
-  note: { paddingHorizontal: 12, color: COLORS.muted, fontFamily: FONTS.regular },
+  option: { minHeight: 56, padding: 12, justifyContent: 'center', borderBottomWidth: 1, borderColor: COLORS.border },
+  text: { fontSize: 16, color: COLORS.ink },
 });

@@ -184,3 +184,210 @@ test('A legacy demo database is purged once and real signups survive', async t =
   const afterRestart = await call('login', null, { mobile: '8000000001', pin: '135790' });
   assert.deepEqual(afterRestart.state.vihars.map(v => v.id), [id]);
 });
+
+test('Super admin can delete a Vihar with its related records atomically', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vrhub-delete-'));
+  let server;
+  async function start() {
+    server = createApi(dir);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  }
+  const stop = () => new Promise(resolve => server.close(resolve));
+  await start();
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function call(path, token, data, status = 200) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/' + path, {
+      method: data ? 'POST' : 'GET',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, path + ' ' + (result.error || ''));
+    return result;
+  }
+  const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
+  const admin = await call('login', null, { mobile, pin });
+  const member = await call('signup', null, { name: 'Delete Test', mobile: '8000000011', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+  const date = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const vihar = title => ({ title, startCity: 'Pune', startDate: date, endDate: '2099-12-31',
+    sanghId: 'SANGH001', schedule: '6 am', routeNote: 'Meet at gate', routeSegments: [{ to: 'Stop', km: 5 }] });
+  const doomed = (await call('vihars', admin.token, vihar('Doomed Vihar'))).id;
+  const kept = (await call('vihars', admin.token, vihar('Kept Vihar'))).id;
+  await call('register', member.token, { viharId: doomed });
+  await call('register', member.token, { viharId: kept });
+  await call('attendance', member.token, { viharId: doomed });
+  await call('attendance', member.token, { viharId: kept });
+  await call('attendance', admin.token, { viharId: doomed });
+  await call('attendance', admin.token, { viharId: kept });
+  const edit = { ...vihar('Updated'), viharId: doomed };
+  await call('vihars/edit', member.token, edit, 403);
+  const updated = await call('vihars/edit', admin.token, edit);
+  assert.equal(updated.state.vihars.find(v => v.id === doomed).title, 'Updated');
+  assert.equal(updated.state.attendance.filter(a => a.viharId === doomed).length, 2);
+  await call('vihars/delete', null, { viharId: doomed }, 401);
+  await call('vihars/delete', member.token, { viharId: doomed }, 403);
+  await call('vihars/delete', admin.token, { viharId: 42 }, 400);
+  await call('vihars/delete', admin.token, { viharId: 'missing' }, 404);
+  const result = await call('vihars/delete', admin.token, { viharId: doomed });
+  assert.equal(result.id, doomed);
+  assert.equal(result.currentUserId, admin.currentUserId);
+  assert.deepEqual(result.state.vihars.map(v => v.id), [kept]);
+  assert.deepEqual(result.state.registrations.map(r => r.viharId), [kept, kept]);
+  assert.ok(result.state.attendance.every(a => a.viharId === kept));
+  assert.equal(result.state.attendance.length, 2);
+  assert.ok(result.state.vihars.some(v => v.id === kept));
+  await call('vihars/delete', admin.token, { viharId: doomed }, 404);
+  const state = await call('state', member.token);
+  assert.deepEqual(state.state.vihars.map(v => v.id), [kept]);
+  assert.ok(state.state.registrations.every(r => r.viharId === kept));
+  assert.ok(state.state.attendance.every(a => a.viharId === kept));
+  await stop();
+  await start();
+  const persisted = await call('state', admin.token);
+  assert.deepEqual(persisted.state.vihars.map(v => v.id), [kept]);
+  assert.equal(persisted.state.registrations.length, 2);
+  assert.equal(persisted.state.attendance.length, 2);
+  assert.ok(persisted.state.registrations.every(r => r.viharId === kept));
+  assert.ok(persisted.state.attendance.every(a => a.viharId === kept));
+});
+
+test('Both admins can mark and undo today attendance idempotently', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vrhub-attendance-admin-'));
+  let server;
+  async function start() {
+    server = createApi(dir);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  }
+  const stop = () => new Promise(resolve => server.close(resolve));
+  await start();
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function call(path, token, data, status = 200) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/' + path, {
+      method: data ? 'POST' : 'GET',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, path + ' ' + (result.error || ''));
+    return result;
+  }
+  const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
+  const admin = await call('login', null, { mobile, pin });
+  const member = await call('signup', null, { name: 'Attendance Member', mobile: '8000000101', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+  const other = await call('signup', null, { name: 'Unregistered Member', mobile: '8000000102', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+  const stateAdmin = await call('signup', null, { name: 'State Admin', mobile: '8000000103', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+  const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const tomorrow = new Date(Date.parse(today) + 86400000).toISOString().slice(0, 10);
+  const vihar = title => ({ title, startCity: 'Pune', startDate: today, endDate: '2099-12-31',
+    sanghId: 'SANGH001', schedule: '6 am', routeNote: 'Meet at gate', routeSegments: [{ to: 'Stop', km: 5 }] });
+  const active = (await call('vihars', admin.token, vihar('Active Vihar'))).id;
+  await call('register', member.token, { viharId: active });
+  const future = (await call('vihars', admin.token, { ...vihar('Future Vihar'), startDate: tomorrow })).id;
+
+  const mark = (token, data, status = 200) => call('attendance/admin', token, data, status);
+  await mark(member.token, { viharId: active, userId: member.currentUserId, present: true }, 403);
+  await mark(admin.token, { viharId: active, userId: member.currentUserId, present: 'yes' }, 400);
+  await mark(admin.token, { viharId: active, userId: member.currentUserId }, 400);
+  await mark(admin.token, { viharId: active, present: true }, 400);
+  await mark(admin.token, { viharId: active, userId: other.currentUserId, present: true }, 400);
+  await mark(admin.token, { viharId: active, userId: 'missing', present: true }, 404);
+  await mark(admin.token, { viharId: 'missing', userId: member.currentUserId, present: true }, 404);
+  await mark(admin.token, { viharId: future, userId: admin.currentUserId, present: true }, 400);
+
+  const rowsFor = (result, viharId, userId) => result.state.attendance.filter(a => a.viharId === viharId && a.userId === userId);
+  const marked = await mark(admin.token, { viharId: active, userId: member.currentUserId, present: true });
+  assert.ok(marked.id);
+  assert.equal(rowsFor(marked, active, member.currentUserId).length, 1);
+  assert.equal(rowsFor(marked, active, member.currentUserId)[0].date, today);
+  assert.equal(rowsFor(marked, active, member.currentUserId)[0].verified, true);
+  const repeated = await mark(admin.token, { viharId: active, userId: member.currentUserId, present: true });
+  assert.equal(repeated.id, marked.id);
+  assert.equal(rowsFor(repeated, active, member.currentUserId).length, 1);
+
+  const undone = await mark(admin.token, { viharId: active, userId: member.currentUserId, present: false });
+  assert.equal(undone.id, marked.id);
+  assert.equal(rowsFor(undone, active, member.currentUserId).length, 0);
+  const undoneAgain = await mark(admin.token, { viharId: active, userId: member.currentUserId, present: false });
+  assert.equal(undoneAgain.id, null);
+  assert.equal(rowsFor(undoneAgain, active, member.currentUserId).length, 0);
+
+  await stop();
+  const db = JSON.parse(readFileSync(join(dir, 'pilot.json'), 'utf8'));
+  db.state.users.find(u => u.id === stateAdmin.currentUserId).role = 'State Admin';
+  writeFileSync(join(dir, 'pilot.json'), JSON.stringify(db));
+  await start();
+
+  const byStateAdmin = await mark(stateAdmin.token, { viharId: active, userId: admin.currentUserId, present: true });
+  assert.ok(byStateAdmin.id);
+  assert.equal(rowsFor(byStateAdmin, active, admin.currentUserId).length, 1);
+  assert.equal(rowsFor(byStateAdmin, active, admin.currentUserId)[0].verified, true);
+  await mark(stateAdmin.token, { viharId: active, userId: admin.currentUserId, present: false });
+  const afterUndo = await call('state', admin.token);
+  assert.equal(rowsFor(afterUndo, active, admin.currentUserId).length, 0);
+});
+
+test('Admins can add approved saints with optional details', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vrhub-saints-'));
+  let server;
+  async function start() {
+    server = createApi(dir);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  }
+  const stop = () => new Promise(resolve => server.close(resolve));
+  await start();
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function call(path, token, data, status = 200) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/' + path, {
+      method: data ? 'POST' : 'GET',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, path + ' ' + (result.error || ''));
+    return result;
+  }
+  const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
+  const admin = await call('login', null, { mobile, pin });
+  const member = await call('signup', null, { name: 'Saint Viewer', mobile: '8000000201', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+
+  await call('saints', null, { name: 'Sadhu Ji' }, 401);
+  await call('saints', member.token, { name: 'Sadhu Ji' }, 403);
+  await call('saints', admin.token, {}, 400);
+  await call('saints', admin.token, { name: '   ' }, 400);
+  await call('saints', admin.token, { name: 42 }, 400);
+  await call('saints', admin.token, { name: 'Sadhu Ji', order: 7 }, 400);
+  await call('saints', admin.token, { name: 'x'.repeat(151) }, 400);
+  await call('saints', admin.token, { name: 'Sadhu Ji', note: 'x'.repeat(501) }, 400);
+
+  const full = await call('saints', admin.token, {
+    name: '  Acharya Shri  ', order: ' Muni ', city: ' Pune ', note: ' Visiting this week ',
+  });
+  assert.ok(full.id);
+  assert.equal(full.state.saints.length, 1);
+  assert.deepEqual(full.state.saints[0], {
+    id: full.id, name: 'Acharya Shri', order: 'Muni', city: 'Pune', note: 'Visiting this week', status: 'approved',
+  });
+
+  const minimal = await call('saints', admin.token, { name: 'Guruji' });
+  assert.ok(minimal.id);
+  assert.notEqual(minimal.id, full.id);
+  assert.deepEqual(minimal.state.saints[1], {
+    id: minimal.id, name: 'Guruji', order: '', city: '', note: '', status: 'approved',
+  });
+  const fromMember = await call('state', member.token);
+  assert.deepEqual(fromMember.state.saints.map(s => s.id), [full.id, minimal.id]);
+
+  await stop();
+  await start();
+  const persisted = await call('state', admin.token);
+  assert.deepEqual(persisted.state.saints.map(s => s.name), ['Acharya Shri', 'Guruji']);
+});

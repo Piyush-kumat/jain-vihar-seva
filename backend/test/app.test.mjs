@@ -1,3 +1,4 @@
+import { pbkdf2Sync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -10,14 +11,16 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
   assert.equal(new Set(regions).size,36);
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
+    exec: sql => db.exec(sql), dump() {},
     prepare(query) {
       const stmt = db.prepare(query);
       let args = [];
       return {
         bind(...values) { args = values; return this; },
-        first: () => stmt.get(...args), run: () => stmt.run(...args), all: () => ({results:stmt.all(...args)})
+        first: () => stmt.get(...args), run: () => stmt.run(...args), all: () => ({results:stmt.all(...args),meta:{changes:1}})
       };
     },
     batch(stmts) {
@@ -29,7 +32,7 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
   async function call(path, data, token, status=200) {
     const req = new Request('https://local/'+path, { method:data?'POST':'GET', body:JSON.stringify(data),
       headers:token ? {Authorization:'Bearer '+token} : {} });
-    const res = await worker.fetch(req,{DB});
+    const res = await worker.fetch(req,{DB,BETTER_AUTH_SECRET});
     const result = await res.json();
     assert.equal(res.status,status,path+' '+(result.error || ''));
     return result;
@@ -38,7 +41,22 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
   await call('signup',{...profile,password:'short'},null,400);
   await call('signup',{...profile,state:'Unknown'},null,400);
   const first = await call('signup',profile);
+  assert.ok(first.token.includes('.'));
+  await call('state',undefined,first.token);
+  await call('state',undefined,first.token.split('.')[0],401);
+  await call('state',undefined,first.token + 'x',401);
   await call('logout',{},first.token);
+  await call('state',undefined,first.token,401);
+  await call('login',{...profile,password:'incorrect'},null,403);
+  const legacy = pbkdf2Sync(profile.password,'legacy',100000,32,'sha256').toString('hex');
+  db.prepare("UPDATE account_passwords SET salt='legacy',verifier=?,iterations=100000").run(legacy);
+  await call('login',{...profile,password:'incorrect'},null,403);
+  assert.equal(db.prepare('SELECT verifier FROM account_passwords').get().verifier,legacy);
+  const upgraded = await call('login',profile);
+  assert.equal(upgraded.currentUserId,first.currentUserId);
+  assert.equal(db.prepare('SELECT iterations FROM account_passwords').get().iterations,0);
+  await call('logout',{},upgraded.token);
+  await call('state',undefined,upgraded.token,401);
   const admin = await call('login',profile);
   assert.equal(admin.currentUserId,first.currentUserId);
   db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
@@ -52,10 +70,132 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
   await call('register',{viharId:created.id},other.token);
   const saved = await call('attendance',{viharId:created.id},other.token);
   assert.equal(saved.state.attendance.length,1);
-  assert.equal(saved.state.rankings[0].monthly,1);
+  assert.equal(saved.state.rankings.length,0);
   assert.equal(saved.state.vihars[0].participants,2);
   assert.match(saved.state.users.find(u=>u.id===other.currentUserId).accountRef,/^[A-F0-9]{12}$/);
   assert.equal(saved.state.users.find(u=>u.id===admin.currentUserId).accountRef,null);
   assert.equal(saved.state.users.find(u=>u.id===admin.currentUserId).mobile,null);
+  const edit = {...trip,viharId:created.id,title:'Updated',routeSegments:[{to:'Garden',km:3,pins}]};
+  await call('vihars/edit',edit,other.token,403);
+  const updated = await call('vihars/edit',edit,admin.token);
+  assert.equal(updated.state.vihars[0].destination,'Garden');
+  assert.equal(updated.state.vihars[0].title,'Updated');
+  assert.equal(updated.state.vihars[0].routeSegments.length,1);
+  assert.equal(updated.state.registrations.length,2);
+  assert.equal(updated.state.attendance.length,1);
+  await call('vihars/delete',{viharId:created.id},other.token,403);
+  await call('vihars/delete',{viharId:'missing'},admin.token,404);
+  await call('vihars/delete',{viharId:''},admin.token,404);
+  await call('vihars/delete',{},admin.token,400);
+  assert.equal(db.prepare('SELECT count(*) n FROM vihars WHERE id=?').get(created.id).n,1);
+  const deleted = await call('vihars/delete',{viharId:created.id},admin.token);
+  assert.equal(deleted.id,created.id);
+  assert.equal(deleted.state.vihars.length,0);
+  assert.equal(deleted.state.registrations.length,0);
+  assert.equal(deleted.state.attendance.length,0);
+  assert.equal(deleted.state.rankings.length,0);
+  for (const table of ['routes','registrations','attendance']) {
+    assert.equal(db.prepare('SELECT count(*) n FROM '+table+' WHERE vihar_id=?').get(created.id).n,0,table);
+  }
+  assert.equal(db.prepare('SELECT count(*) n FROM vihars WHERE id=?').get(created.id).n,0);
+  db.exec("UPDATE ba_session SET expiresAt='2000-01-01T00:00:00.000Z'");
+  await call('state',undefined,admin.token,401);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('admin attendance marking and saint approval', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  const BETTER_AUTH_SECRET = crypto.randomUUID();
+  const DB = {
+    exec: sql => db.exec(sql), dump() {},
+    prepare(query) {
+      const stmt = db.prepare(query);
+      let args = [];
+      return {
+        bind(...values) { args = values; return this; },
+        first: () => stmt.get(...args), run: () => stmt.run(...args), all: () => ({results:stmt.all(...args),meta:{changes:1}})
+      };
+    },
+    batch(stmts) {
+      db.exec('BEGIN');
+      try { const rows = stmts.map(x => x.all()); db.exec('COMMIT'); return rows; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
+    }
+  };
+  async function call(path, data, token, status=200) {
+    const req = new Request('https://local/'+path, { method:data?'POST':'GET', body:JSON.stringify(data),
+      headers:token ? {Authorization:'Bearer '+token} : {} });
+    const res = await worker.fetch(req,{DB,BETTER_AUTH_SECRET});
+    const result = await res.json();
+    assert.equal(res.status,status,path+' '+(result.error || ''));
+    return result;
+  }
+  const profile = { name:'Example', mobile:'9000000010', city:'Pune', state:'Maharashtra', password:'Six!42' };
+  const admin = await call('signup',profile);
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+  const sevak = await call('signup',{...profile,mobile:'9000000011'});
+  const outsider = await call('signup',{...profile,mobile:'9000000012'});
+  const trip = {title:'Walk',schedule:'Morning',startDate:day(),endDate:day(),sanghId:'SANGH001',startCity:'Pune',
+    routeSegments:[{to:'Temple',km:1.24}]};
+  const created = await call('vihars',trip,admin.token);
+  await call('register',{viharId:created.id},sevak.token);
+  const mark = {viharId:created.id,userId:sevak.currentUserId,present:true};
+
+  // Permissions: both admin roles only, and approved registered people only.
+  await call('attendance/admin',mark,sevak.token,403);
+  await call('saints',{name:'Muni Shri'},sevak.token,403);
+  await call('attendance/admin',{...mark,userId:outsider.currentUserId},admin.token,400);
+  await call('attendance/admin',{...mark,present:'yes'},admin.token,400);
+  await call('attendance/admin',{...mark,viharId:''},admin.token,400);
+  await call('attendance/admin',{...mark,viharId:'missing'},admin.token,400);
+
+  // Unverified self check-ins do not count in rankings.
+  const selfCheck = await call('attendance',{viharId:created.id},sevak.token);
+  assert.equal(selfCheck.state.rankings.length,0);
+
+  // Admin marks today verified, idempotently.
+  const marked = await call('attendance/admin',mark,admin.token);
+  assert.equal(marked.state.rankings.length,1);
+  assert.equal(marked.state.rankings[0].userId,sevak.currentUserId);
+  assert.equal(marked.state.rankings[0].monthly,1);
+  assert.equal(marked.state.rankings[0].annual,1);
+  assert.equal(marked.state.attendance.find(a => a.userId===sevak.currentUserId).verified,true);
+  await call('attendance/admin',mark,admin.token);
+  assert.equal(db.prepare('SELECT count(*) n FROM attendance WHERE vihar_id=? AND user_id=?').get(created.id,sevak.currentUserId).n,1);
+  assert.equal(db.prepare('SELECT verified,verified_by FROM attendance WHERE vihar_id=? AND user_id=?').get(created.id,sevak.currentUserId).verified,1);
+
+  // Undo is idempotent and does not touch other rows.
+  const undone = await call('attendance/admin',{...mark,present:false},admin.token);
+  assert.equal(undone.state.rankings.length,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM attendance WHERE vihar_id=? AND user_id=?').get(created.id,sevak.currentUserId).n,0);
+  await call('attendance/admin',{...mark,present:false},admin.token);
+  assert.equal(db.prepare('SELECT count(*) n FROM attendance WHERE vihar_id=? AND user_id=?').get(created.id,sevak.currentUserId).n,0);
+
+  // Attendance cannot be marked outside an active Vihar window.
+  const future = {...trip,startDate:day(),endDate:day()};
+  const futureDate = new Date(Date.now() + 330*60000 + 86400000).toISOString().slice(0,10);
+  const planned = await call('vihars',{...future,startDate:futureDate,endDate:futureDate},admin.token);
+  await call('attendance/admin',{viharId:planned.id,userId:admin.currentUserId,present:true},admin.token,400);
+
+  // Saints: admins add approved records, name required, others optional.
+  await call('saints',{},admin.token,400);
+  await call('saints',{name:'   '},admin.token,400);
+  await call('saints',{name:'Muni Shri',order:5},admin.token,400);
+  const added = await call('saints',{name:' Acharya Shri ',order:'Digambar',city:'Pune',note:'Senior'},admin.token);
+  const full = added.state.saints.find(s => s.id===added.id);
+  assert.equal(full.name,'Acharya Shri');
+  assert.equal(full.order,'Digambar');
+  assert.equal(full.city,'Pune');
+  assert.equal(full.note,'Senior');
+  assert.equal(full.status,'approved');
+  const minimal = await call('saints',{name:'Muni Shri'},admin.token);
+  const bare = minimal.state.saints.find(s => s.id===minimal.id);
+  assert.equal(bare.name,'Muni Shri');
+  assert.equal(bare.order,null);
+  assert.equal(bare.city,null);
+  assert.equal(bare.note,null);
+  assert.equal(minimal.state.saints.length,2);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });

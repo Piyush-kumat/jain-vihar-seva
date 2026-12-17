@@ -1,5 +1,5 @@
 import Text from '../components/AppText';
-import WalkingMap from '../components/WalkingMap';
+import { PlaceField, RoutePreview } from '../components/WalkingMap';
 import React, { useCallback, useEffect, useState } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, View } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
@@ -137,19 +137,37 @@ function DateField({ label, value, onPress }) {
   );
 }
 
-export function PublishScreen({ active, goBack, onPublished }) {
-  const { state, createVihar, currentUser, t, tp, language } = useApp();
-  const [form, setForm] = useState({
-    title: '', startCity: currentUser.city, startDate: todayISO(), endDate: todayISO(),
+export function PublishScreen({ active, goBack, onPublished, initial }) {
+  const { state, createVihar, editVihar, t, tp, language } = useApp();
+  const [form, setForm] = useState(initial ? {
+    title: initial.title, startCity: initial.startCity, startDate: initial.startDate, endDate: initial.endDate,
+    sanghId: initial.sanghId, schedule: initial.schedule || '', routeNote: initial.routeNote || '',
+  } : {
+    title: '', startCity: '', startDate: todayISO(), endDate: todayISO(),
     sanghId: state.sanghs[0]?.id, schedule: '', routeNote: '',
   });
-  const [route, setRoute] = useState([{ to: '', km: '' }]);
+  const [route, setRoute] = useState(() => initial?.routeSegments?.length
+    ? initial.routeSegments.map(r => ({ to: r.to, km: String(r.km), point: r.pins?.[1], origin: r.pins?.[0] }))
+    : [{ to: '', km: '' }]);
   const [errors, setErrors] = useState([]);
   const [busy, setBusy] = useState(false);
   const [pickerFor, setPickerFor] = useState(null); // 'startDate' | 'endDate' | null
 
   const [step, setStep] = useState(1);
-  const [mapping, setMapping] = useState(null);
+  const [startPoint, setStartPoint] = useState(initial?.routeSegments?.[0]?.pins?.[0] || null);
+  const pinsFor = i => {
+    const origin = i ? route[i].origin || route[i - 1].point : startPoint;
+    return origin && route[i].point ? [origin, route[i].point] : undefined;
+  };
+  const changePlace = (index, text, point) => {
+    if (index === -1) {
+      setStartPoint(point);
+      setForm(f => ({ ...f, startCity: text }));
+    }
+    setErrors([]);
+    setRoute(rows => rows.map((row, i) => i === index ? { to: text, point, km: '' }
+      : i === index + 1 ? { ...row, origin: undefined, km: '' } : row));
+  };
   const changeStep = useCallback(value => {
     setErrors([]);
     setPickerFor(null);
@@ -204,7 +222,7 @@ export function PublishScreen({ active, goBack, onPublished }) {
     const datesOk = validDate(form.startDate) && validDate(form.endDate);
     if (!datesOk) errs.push(t('val_dates'));
     else if (form.endDate < form.startDate) errs.push(t('val_end_before_start'));
-    else if (form.endDate < todayISO()) errs.push(t('val_end_past'));
+    else if (!initial && form.endDate < todayISO()) errs.push(t('val_end_past'));
     if (!form.schedule.trim()) errs.push(t('val_schedule'));
     if (through === 2) return errs;
     if (!form.startCity.trim()) errs.push(t('val_start_city'));
@@ -226,7 +244,8 @@ export function PublishScreen({ active, goBack, onPublished }) {
     if (errs.length) { setErrors(errs); return; }
     setErrors([]);
     setBusy(true);
-    const result = await createVihar({ ...form, routeSegments: route });
+    const data = { ...form, routeSegments: route.map(({ to, km }, i) => ({ to, km, pins: pinsFor(i) })) };
+    const result = initial ? await editVihar({ ...data, viharId: initial.id }) : await createVihar(data);
     setBusy(false);
     if (result.ok) onPublished(result.id);
     else setErrors([result.error || t('val_publish_failed')]);
@@ -238,12 +257,12 @@ export function PublishScreen({ active, goBack, onPublished }) {
   const routeSummary = tp('route_summary', route.length, { start: form.startCity || '—', dest: destination || '—', km: totalKm });
 
   return (
-    <Page key={step} title={t('add_vihar_title')} goBack={back}>
+    <Page key={step} title={t(initial ? 'edit_vihar' : 'add_vihar_title')} goBack={back}>
       <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, now: step, max: 4 }} style={{ flexDirection: 'row', gap: 6 }}>
         {[1,2,3,4].map(n => <View key={n} style={{ flex: 1, height: 4, backgroundColor: n <= step ? COLORS.primaryDeep : COLORS.border }} />)}
       </View>
       {step === 1 && (<Section step="1" title={t('step_vihar_details')}>
-        <Field label={t('vihar_name_label')} placeholder={t('vihar_name_placeholder')} {...field('title')} />
+        <Field label={t('vihar_name_label')} {...field('title')} />
         <Text style={s.title}>{t('organising_sangh_word')}</Text>
         {state.sanghs.map(sangh => {
           const selected = sangh.id === form.sanghId;
@@ -281,18 +300,21 @@ export function PublishScreen({ active, goBack, onPublished }) {
       </Section>)}
 
       {step === 3 && (<Section step="3" title={t('step_route_by_day')}>
-        <Field label={t('starting_city_word')} {...field('startCity')} />
+        <Text style={{ fontSize: 16, color: COLORS.muted }}>{t('place_hint')} {t('map_privacy')}</Text>
+        <PlaceField label={t('starting_city_word')} value={form.startCity} onChange={(text, point) => changePlace(-1, text, point)} />
         {route.map((r, i) => (
           <View key={i} style={s.dayBlock}>
             <Text style={s.title}>
               {t('day_heading', { n: i + 1, from: i === 0 ? (form.startCity || t('starting_city_word')) : (String(route[i - 1].to || '').trim() || t('previous_stop_word')), to: String(r.to || '').trim() || t('destination_word') })}
             </Text>
-            <Field label={t('destination_label')} {...segment(i, 'to')} />
-            <SecondaryButton icon="map-outline" title={t('map_route')} onPress={() => setMapping(i)} />
+            <PlaceField label={t('destination_label')} value={r.to} onChange={(text, point) => changePlace(i, text, point)} />
+            <RoutePreview pins={pinsFor(i)} onDistance={km => {
+              if (!r.km) segment(i, 'km').onChangeText(km);
+            }} />
             <Field label={t('distance_km_label')} keyboardType="decimal-pad" {...segment(i, 'km')} />
             {route.length > 1 && (
               <SecondaryButton title={t('remove_day_btn', { n: i + 1 })} danger small
-                onPress={() => setRoute(rows => rows.filter((_, j) => j !== i).map((row, j) => j === i && row.pins ? { ...row, pins: undefined, km: '' } : row))} />
+                onPress={() => setRoute(rows => rows.filter((_, j) => j !== i).map((row, j) => j === i ? { ...row, origin: undefined, km: '' } : row))} />
             )}
           </View>
         ))}
@@ -300,7 +322,7 @@ export function PublishScreen({ active, goBack, onPublished }) {
         <Field label={t('route_notes_label')} multiline {...field('routeNote')} />
       </Section>)}
 
-      {step === 4 && (<Section step="4" title={t('step_review_publish')}>
+      {step === 4 && (<Section step="4" title={t(initial ? 'save_changes' : 'step_review_publish')}>
         <ReviewRow icon="footsteps-outline" label={t('review_vihar_word')}
           value={form.title.trim() ? `${form.title.trim()} · ${routeSummary}` : t('not_named_yet')} />
         <ReviewRow icon="people-outline" label={t('organising_sangh_word')} value={sangh?.name || t('not_chosen_yet')} />
@@ -327,19 +349,7 @@ export function PublishScreen({ active, goBack, onPublished }) {
           else changeStep(step + 1);
         }} />
       ) : (
-        <PrimaryButton title={busy ? t('publishing_btn') : t('publish_vihar_btn')} disabled={busy} onPress={publish} />
-      )}
-      {mapping !== null && active && (
-        <WalkingMap start={route[mapping - 1]?.pins?.[1]} onClose={() => setMapping(null)}
-          onSave={result => {
-            setRoute(rows => rows.map((row, i) => {
-              if (i === mapping) return { ...row, ...result };
-              if (i === mapping + 1 && row.pins) return { ...row, pins: undefined, km: '' };
-              return row;
-            }));
-            setMapping(null);
-            setErrors([]);
-          }} />
+        <PrimaryButton title={busy ? t('please_wait') : t(initial ? 'save_changes' : 'publish_vihar_btn')} disabled={busy} onPress={publish} />
       )}
     </Page>
   );
