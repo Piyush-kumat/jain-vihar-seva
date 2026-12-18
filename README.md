@@ -28,6 +28,15 @@ Members open Vihar to register, then check in during the event. Profile contains
 
 Top 3 counts distinct days confirmed by admins in the selected month or year. Ties share rank and skip the next position. Self check-ins await confirmation. Admins add approved profiles from **Admin → Community → Sadhu-Sadhviji**.
 
+Distances are read from the walking map, not typed: pick both places for a day and the kilometres fill in and total at the bottom of the step. If the map service cannot answer, that day falls back to a typed distance so publishing is never blocked.
+
+After the event, **Vihars → Manage Vihar** has two sharing tools:
+
+- **Group photo** — add one photo from the phone's gallery; it is downscaled before upload and stored with the Vihar, and every registered member can open the Vihar and save the same photo from their own phone.
+- **Share poster** — builds a 1080×1080 image of the Vihar with registered, present and absent counts and the name lists, ready to download or share to Instagram or WhatsApp.
+
+Photos are served by the API behind the session check, never from a public URL, and are stored in D1 because R2 is not enabled on the account. A photo must fit in one D1 row (the app downscales to roughly 1280 px before upload).
+
 See [Better Auth rollout](backend/AUTH.md) before deploying the API. The separate [web console](web/README.md) supports listing and deleting Vihars.
 
 ## Local pilot recovery
@@ -49,3 +58,27 @@ Set BACKUP_FILE to a saved copy and NEW_DIRECTORY to a fresh directory. Stop the
 Run `npm test`, `npx expo install --check` and `npx expo-doctor`. The checks workflow also exports both mobile bundles. Run `VRHUB_RELEASE=1 npx expo config --type public` with the intended EXPO_PUBLIC_VRHUB_API. The production build refuses a missing or local origin. This check validates configuration only.
 
 Before public rollout, test recovery, monitoring, traffic limits and signed devices. Mobile ownership and automated password recovery are not verified by this version.
+
+## Local development against the Worker
+
+`backend/dev-server.mjs` runs the real Worker code and migrations over plain Node HTTP with a throwaway SQLite file (`/tmp/vihar-hub-dev.db`), so you can test admin flows without touching the deployed database:
+
+```sh
+cd backend && npm run dev:api          # http://127.0.0.1:8099
+adb reverse tcp:8099 tcp:8099
+EXPO_PUBLIC_VRHUB_API=http://127.0.0.1:8099 npx expo start
+```
+
+Sign up in the app, then promote that account with the `UPDATE users SET role='super_admin'` one-liner the server prints on startup.
+
+If the emulator or CI machine cannot reach the public map services, `backend/dev-map-stub.mjs` answers in the Photon and OSRM shapes on port 8098 and the app accepts two optional overrides:
+
+```sh
+cd backend && npm run dev:map
+adb reverse tcp:8098 tcp:8098
+EXPO_PUBLIC_PHOTON_API=http://127.0.0.1:8098/api/ \
+EXPO_PUBLIC_ROUTING_API=http://127.0.0.1:8098/routed-foot/route/v1/driving/ \
+EXPO_PUBLIC_VRHUB_API=http://127.0.0.1:8099 npx expo start
+```
+
+Both variables are inert unless set; store builds use the public services and the deployed API.

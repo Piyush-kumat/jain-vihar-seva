@@ -24,6 +24,19 @@
       "expo-font",
       "@react-native-community/datetimepicker",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Vihar Hub uses your photos so an admin can add a group photo to a Vihar."
+        }
+      ],
+      [
+        "expo-media-library",
+        {
+          "savePhotosPermission": "Vihar Hub saves Vihar posters and group photos to your gallery."
+        }
+      ],
+      "expo-sharing",
+      [
         "expo-splash-screen",
         {
           "image": "./assets/vihar-hub.png",

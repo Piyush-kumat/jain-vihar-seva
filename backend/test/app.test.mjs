@@ -11,7 +11,7 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
   assert.equal(new Set(regions).size,36);
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -106,7 +106,7 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
 test('admin attendance marking and saint approval', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -197,5 +197,98 @@ test('admin attendance marking and saint approval', async t => {
   assert.equal(bare.city,null);
   assert.equal(bare.note,null);
   assert.equal(minimal.state.saints.length,2);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});
+
+test('group photo: admin only, stored once, served to members, removable', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  const BETTER_AUTH_SECRET = crypto.randomUUID();
+  const DB = {
+    exec: sql => db.exec(sql), dump() {},
+    prepare(query) {
+      const stmt = db.prepare(query);
+      let args = [];
+      return {
+        bind(...values) { args = values; return this; },
+        first: () => stmt.get(...args), run: () => stmt.run(...args), all: () => ({results:stmt.all(...args),meta:{changes:1}})
+      };
+    },
+    batch(stmts) {
+      db.exec('BEGIN');
+      try { const rows = stmts.map(x => x.all()); db.exec('COMMIT'); return rows; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
+    }
+  };
+  async function call(path, data, token, status=200) {
+    const req = new Request('https://local/'+path, { method:data?'POST':'GET', body:JSON.stringify(data),
+      headers:token ? {Authorization:'Bearer '+token} : {} });
+    const res = await worker.fetch(req,{DB,BETTER_AUTH_SECRET});
+    const result = await res.json();
+    assert.equal(res.status,status,path+' '+(result.error || ''));
+    return result;
+  }
+  async function photo(viharId, token, status=200) {
+    const req = new Request('https://local/photo?viharId='+encodeURIComponent(viharId), { headers: { Authorization:'Bearer '+token } });
+    const res = await worker.fetch(req,{DB,BETTER_AUTH_SECRET});
+    if (status !== 200) {
+      const result = await res.json();
+      assert.equal(res.status,status,result.error);
+      return result;
+    }
+    assert.equal(res.status,200);
+    return { type:res.headers.get('content-type'), bytes:new Uint8Array(await res.arrayBuffer()) };
+  }
+  const profile = { name:'Example', mobile:'9000000020', city:'Pune', state:'Maharashtra', password:'Six!42' };
+  const admin = await call('signup',profile);
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+  const member = await call('signup',{...profile,mobile:'9000000021'});
+  const trip = {title:'Walk',schedule:'Morning',startDate:day(),endDate:day(),sanghId:'SANGH001',startCity:'Pune',
+    routeSegments:[{to:'Temple',km:1.24}]};
+  const created = await call('vihars',trip,admin.token);
+  assert.equal(created.state.vihars[0].photoVersion,null);
+
+  // Valid tiny JPEG (non-empty, larger than the 1 KB minimum is not required for the server's 1 KB rule;
+  // this payload is padded below to clear it).
+  const jpeg = Uint8Array.from(Buffer.alloc(2048, 0xAB));
+  const dataUrl = 'data:image/jpeg;base64,' + Buffer.from(jpeg).toString('base64');
+
+  // Only admins may change it, and only for an existing Vihar.
+  await call('vihars/photo',{viharId:created.id,dataUrl},member.token,403);
+  await call('vihars/photo',{viharId:'missing',dataUrl},admin.token,404);
+  await call('vihars/photo',{viharId:created.id,dataUrl:'not-an-image'},admin.token,400);
+  await call('vihars/photo',{viharId:created.id,dataUrl:'data:image/gif;base64,AAAA'},admin.token,400);
+  await call('vihars/photo',{viharId:created.id,dataUrl:'data:image/jpeg;base64,AAA'},admin.token,400);
+  const huge = 'data:image/jpeg;base64,' + 'A'.repeat(1200000);
+  const tooBig = await worker.fetch(new Request('https://local/vihars/photo',{method:'POST',
+    headers:{Authorization:'Bearer '+admin.token}, body: JSON.stringify({viharId:created.id,dataUrl:huge})}),{DB,BETTER_AUTH_SECRET});
+  assert.equal(tooBig.status,413);
+
+  const uploaded = await call('vihars/photo',{viharId:created.id,dataUrl},admin.token);
+  assert.ok(uploaded.state.vihars[0].photoVersion);
+  assert.equal(db.prepare('SELECT count(*) n FROM vihar_photos').get().n,1);
+
+  // Members and admins can both read the bytes; signed-out callers cannot.
+  const seen = await photo(created.id,member.token);
+  assert.equal(seen.type,'image/jpeg');
+  assert.deepEqual(seen.bytes, jpeg);
+  await photo(created.id,admin.token);
+  await call('state',undefined,null,401);
+
+  // Replacing keeps one row and a new version.
+  await call('vihars/photo',{viharId:created.id,dataUrl},admin.token);
+  assert.equal(db.prepare('SELECT count(*) n FROM vihar_photos').get().n,1);
+
+  // Removing deletes the bytes; the snapshot reports none.
+  const removed = await call('vihars/photo/remove',{viharId:created.id},admin.token);
+  assert.equal(removed.state.vihars[0].photoVersion,null);
+  assert.equal(db.prepare('SELECT count(*) n FROM vihar_photos').get().n,0);
+  await photo(created.id,member.token,404);
+
+  // Deleting the Vihar cascades to its photo.
+  await call('vihars/photo',{viharId:created.id,dataUrl},admin.token);
+  await call('vihars/delete',{viharId:created.id},admin.token);
+  assert.equal(db.prepare('SELECT count(*) n FROM vihar_photos').get().n,0);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });

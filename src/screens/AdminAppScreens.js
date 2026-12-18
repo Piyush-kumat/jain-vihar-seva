@@ -2,11 +2,14 @@ import { RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import { ProfileScreen } from './AdminProfileScreens';
 import React, { useEffect, useState } from 'react';
-import { Alert, BackHandler, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import TabShell from '../components/TabShell';
 import { Ionicons } from '@expo/vector-icons';
 import { Page } from '../components/Accessible';
 import { Avatar, EmptyState, Field, PrimaryButton, SecondaryButton, StatCard } from '../components/ui';
+import { PosterSheet } from '../components/Poster';
+import { AuthedImage } from '../components/AuthedImage';
+import { pickPhotoDataUrl } from '../services/media';
 import { MemberScreen, PublishScreen } from './AdminScreens';
 import { AttendanceScreen, NotificationsScreen, SaintsScreen, SevaksScreen } from './SevaScreens';
 import { HistoryScreen, Top3Screen } from './RecognitionScreens';
@@ -229,10 +232,40 @@ function ManageRow({ icon, label, value }) {
 }
 
 export function AdminViharManageScreen({ viharId, navigate, goBack }) {
-  const { state, currentUser, userById, sanghById, isRegistered, registerForVihar, markAttendance, setPresent, deleteVihar, t, language } = useApp();
+  const { state, currentUser, userById, sanghById, isRegistered, registerForVihar, markAttendance, setPresent,
+    deleteVihar, photoSource, uploadPhoto, removePhoto, t, language } = useApp();
   const v = state.vihars.find((x) => x.id === viharId && x.approvalStatus === 'approved');
   const [feedback, setFeedback] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [posterOpen, setPosterOpen] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoNote, setPhotoNote] = useState(null);
+
+  async function addGroupPhoto() {
+    if (photoBusy || !v) return;
+    setPhotoNote(null);
+    const picked = await pickPhotoDataUrl();
+    if (picked.canceled) return;
+    if (picked.error === 'permission') return Alert.alert(t('group_photo_title'), t('group_photo_permission'));
+    if (picked.error === 'too-large') return Alert.alert(t('group_photo_title'), t('group_photo_too_large'));
+    setPhotoBusy(true);
+    const result = await uploadPhoto(v.id, picked.dataUrl);
+    setPhotoBusy(false);
+    if (!result.ok) Alert.alert(t('group_photo_title'), result.error || t('group_photo_failed'));
+    else setPhotoNote(t('group_photo_saved'));
+  }
+
+  function confirmRemovePhoto() {
+    Alert.alert(t('group_photo_title'), t('group_photo_remove_confirm'), [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('group_photo_remove'), style: 'destructive', onPress: async () => {
+        setPhotoBusy(true);
+        const result = await removePhoto(v.id);
+        setPhotoBusy(false);
+        if (!result.ok) Alert.alert(t('group_photo_title'), result.error || t('group_photo_failed'));
+      } },
+    ]);
+  }
   function confirmDelete() {
     Alert.alert(t('delete_vihar'), t('delete_warning', { name: v.title }), [
       { text: t('cancel'), style: 'cancel' },
@@ -262,6 +295,31 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   const records = new Map(state.attendance.filter(a => a.viharId === v.id && (!active || a.date === todayISO()))
     .sort((a,b) => Number(a.verified) - Number(b.verified)).map(a => [a.userId, a]));
   const presentCount = roster.filter(p => records.get(p.id)?.verified).length;
+  // Poster counts every attendance row for this Vihar (admin-marked or self
+  // check-in), not just today's, so a finished Vihar shows the full picture.
+  const posterFor = vihar => {
+    const presentIds = new Set(state.attendance.filter(a => a.viharId === vihar.id).map(a => a.userId));
+    const present = roster.filter(p => presentIds.has(p.id));
+    const absent = roster.filter(p => !presentIds.has(p.id));
+    return {
+      title: vihar.title,
+      route: t('route_line', { start: vihar.startCity, dest: vihar.destination, km: vihar.distanceKm }),
+      dates: t('date_range', { start: formatDate(vihar.startDate, language), end: formatDate(vihar.endDate, language) }),
+      registered: roster.length,
+      present: present.length,
+      absent: absent.length,
+      presentNames: present.map(p => p.name),
+      absentNames: absent.map(p => p.name),
+      labels: {
+        jai: t('jai_jinendra'),
+        registered: t('poster_registered'),
+        present: t('poster_present'),
+        absent: t('poster_absent'),
+        people: t('poster_people_word'),
+        nonePresent: t('poster_none_present'),
+      },
+    };
+  };
   function updateAttendance(person, present) {
     const save = async () => {
       setFeedback({ busy: true, ok: true });
@@ -382,6 +440,33 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         ))}
         {!!v.routeNote && <Text style={s.meta}>{v.routeNote}</Text>}
       </View>
+
+      <View style={s.card}>
+        <Text style={s.heading} accessibilityRole="header">{t('group_photo_title')}</Text>
+        {v.photoVersion ? (
+          <AuthedImage source={photoSource(v.id, v.photoVersion)} style={s.photo}
+            accessibilityLabel={t('group_photo_title')} />
+        ) : (
+          <Text style={s.body}>{t('group_photo_empty')}</Text>
+        )}
+        <Text style={s.meta}>{t('group_photo_hint')}</Text>
+        {!!photoNote && <Text accessibilityLiveRegion="polite" style={s.youText}>{photoNote}</Text>}
+        <PrimaryButton icon="image-outline" title={photoBusy ? t('uploading') : v.photoVersion ? t('group_photo_change') : t('group_photo_add')}
+          disabled={photoBusy} onPress={addGroupPhoto} />
+        {!!v.photoVersion && (
+          <SecondaryButton danger icon="trash-outline" title={t('group_photo_remove')}
+            disabled={photoBusy} onPress={confirmRemovePhoto} />
+        )}
+      </View>
+
+      <View style={s.card}>
+        <Text style={s.heading} accessibilityRole="header">{t('poster_card_title')}</Text>
+        <Text style={s.body}>{t('poster_hint')}</Text>
+        <PrimaryButton icon="download-outline" title={t('poster_download')} onPress={() => setPosterOpen(true)} />
+      </View>
+
+      <PosterSheet visible={posterOpen} onClose={() => setPosterOpen(false)} poster={posterFor(v)} />
+
       {currentUser.role === 'Super Admin' && (
         <SecondaryButton danger icon="trash-outline" title={t('delete_vihar')}
           disabled={deleting || feedback?.busy} onPress={confirmDelete} />
@@ -505,4 +590,5 @@ const s = StyleSheet.create({
   error: { fontFamily: FONTS.bold, color: COLORS.red, fontSize: 16, lineHeight: 22 },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   listCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 18 },
+  photo: { width: '100%', aspectRatio: 4 / 3, borderRadius: 12, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },
 });

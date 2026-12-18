@@ -165,9 +165,16 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       setForm(f => ({ ...f, startCity: text }));
     }
     setErrors([]);
-    setRoute(rows => rows.map((row, i) => i === index ? { to: text, point, km: '' }
-      : i === index + 1 ? { ...row, origin: undefined, km: '' } : row));
+    // A changed place invalidates the old distance; the map recalculates it.
+    setRoute(rows => rows.map((row, i) => i === index ? { ...row, to: text, point, km: '', failed: false, manual: false }
+      : i === index + 1 ? { ...row, origin: undefined, km: '', failed: false, manual: false } : row));
   };
+  // Distance is read from the walking route, never typed, unless the map
+  // cannot answer and the admin falls back to a manual value for that day.
+  const autofillKm = (index, km) => setRoute(rows => rows.map((r2, j) =>
+    j === index && !r2.manual ? { ...r2, km, failed: false } : r2));
+  const markCalcFailed = index => setRoute(rows => rows.map((r2, j) =>
+    j === index ? { ...r2, failed: true, km: r2.manual ? r2.km : '' } : r2));
   const changeStep = useCallback(value => {
     setErrors([]);
     setPickerFor(null);
@@ -206,13 +213,6 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     value: form[name],
     onChangeText: value => { setForm(f => ({ ...f, [name]: value })); if (errors.length) setErrors([]); },
   });
-  const segment = (index, name) => ({
-    value: route[index][name],
-    onChangeText: value => {
-      setRoute(rows => rows.map((r, i) => index === i ? { ...r, [name]: value } : r));
-      if (errors.length) setErrors([]);
-    },
-  });
 
   function validate(through = 4) {
     const errs = [];
@@ -229,7 +229,10 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     route.forEach((r, i) => {
       if (!String(r.to || '').trim()) errs.push(t('val_destination_day', { n: i + 1 }));
       const km = Number(r.km);
-      if (!Number.isFinite(km) || km <= 0) errs.push(t('val_km_day', { n: i + 1 }));
+      // With both places pinned the map owns the distance: an empty value here
+      // means it is still calculating or could not be read, not "type it".
+      if (pinsFor(i) && !r.failed && !(Number.isFinite(km) && km > 0)) errs.push(t('val_distance_pending'));
+      else if (!Number.isFinite(km) || km <= 0) errs.push(t('val_km_day', { n: i + 1 }));
     });
     if (datesOk && form.endDate >= form.startDate) {
       const days = (Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000 + 1;
@@ -308,17 +311,32 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
               {t('day_heading', { n: i + 1, from: i === 0 ? (form.startCity || t('starting_city_word')) : (String(route[i - 1].to || '').trim() || t('previous_stop_word')), to: String(r.to || '').trim() || t('destination_word') })}
             </Text>
             <PlaceField label={t('destination_label')} value={r.to} onChange={(text, point) => changePlace(i, text, point)} />
-            <RoutePreview pins={pinsFor(i)} onDistance={km => {
-              if (!r.km) segment(i, 'km').onChangeText(km);
-            }} />
-            <Field label={t('distance_km_label')} keyboardType="decimal-pad" {...segment(i, 'km')} />
+            <RoutePreview pins={pinsFor(i)} onDistance={km => autofillKm(i, km)} onFail={() => markCalcFailed(i)} />
+            {pinsFor(i) && !r.failed ? (
+              <View style={s.kmRow}>
+                <Ionicons accessible={false} name="footsteps-outline" size={24} color={COLORS.primaryDeep} />
+                <Text style={s.kmText}>
+                  {Number(r.km) > 0 ? t('distance_calculated') + ' · ' + r.km + ' km' : t('distance_waiting')}
+                </Text>
+              </View>
+            ) : (
+              <>
+                <Text style={s.kmHint}>{r.failed ? t('distance_manual_hint') : t('distance_map_needed')}</Text>
+                <Field label={t('distance_km_label')} keyboardType="decimal-pad" value={r.km}
+                  onChangeText={text => setRoute(rows => rows.map((row, j) => j === i
+                    ? { ...row, km: text, manual: true } : row))} />
+              </>
+            )}
             {route.length > 1 && (
               <SecondaryButton title={t('remove_day_btn', { n: i + 1 })} danger small
-                onPress={() => setRoute(rows => rows.filter((_, j) => j !== i).map((row, j) => j === i ? { ...row, origin: undefined, km: '' } : row))} />
+                onPress={() => setRoute(rows => rows.filter((_, j) => j !== i).map((row, j) => j >= i
+                  ? { ...row, origin: undefined, km: '', failed: false, manual: false } : row))} />
             )}
           </View>
         ))}
-        <SecondaryButton title={t('add_day_btn')} icon="add-outline" onPress={() => setRoute([...route, { to: '', km: '' }])} />
+        <SecondaryButton title={t('add_day_btn')} icon="add-outline"
+          onPress={() => setRoute([...route, { to: '', km: '', failed: false, manual: false }])} />
+        {totalKm > 0 && <Text style={s.totalRow}>{t('distance_total', { km: totalKm })}</Text>}
         <Field label={t('route_notes_label')} multiline {...field('routeNote')} />
       </Section>)}
 
@@ -389,6 +407,10 @@ const s = StyleSheet.create({
   pickerBox: { backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 14, marginBottom: 16, gap: 10 },
   pickerTitle: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 23, color: COLORS.ink },
   dayBlock: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 14, gap: 2 },
+  kmRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingHorizontal: 14, borderRadius: 8, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border },
+  kmText: { flex: 1, fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: COLORS.ink },
+  kmHint: { fontFamily: FONTS.regular, fontSize: 16, lineHeight: 22, color: COLORS.muted, marginTop: 8 },
+  totalRow: { fontFamily: FONTS.display, fontSize: 22, lineHeight: 28, color: COLORS.primaryDeep, marginTop: 6 },
   reviewRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   reviewIcon: { marginTop: 2 },
   reviewLabel: { fontFamily: FONTS.regular, fontSize: 15, lineHeight: 20, color: COLORS.muted },

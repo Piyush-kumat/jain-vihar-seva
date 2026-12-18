@@ -6,6 +6,11 @@ import { COLORS } from '../theme';
 import { useApp } from '../store/AppContext';
 import { Field, SecondaryButton } from './ui';
 
+// Public services by default. The env overrides exist so an emulator or CI
+// machine without internet can point at a local stub (see backend/dev-map-stub.mjs).
+const PHOTON_API = process.env.EXPO_PUBLIC_PHOTON_API || 'https://photon.komoot.io/api/';
+const ROUTING_API = process.env.EXPO_PUBLIC_ROUTING_API || 'https://routing.openstreetmap.de/routed-foot/route/v1/driving/';
+
 const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
 <style>body{margin:0}#map{height:100vh}</style><div id="map"></div>
@@ -43,7 +48,7 @@ export function PlaceField({ label, value, onChange }) {
     const timeout = setTimeout(() => controller.abort(), 12000);
     const timer = setTimeout(async () => {
       try {
-        const response = await fetch('https://photon.komoot.io/api/?limit=8&lat=19&lon=74&q=' + encodeURIComponent(query), { signal: controller.signal });
+        const response = await fetch(PHOTON_API + '?limit=8&lat=19&lon=74&q=' + encodeURIComponent(query), { signal: controller.signal });
         if (!response.ok) throw Error();
         const { features } = await response.json();
         const places = features.map(({ properties: p, geometry }) => {
@@ -89,7 +94,7 @@ function scheduleRoute(run) {
   return () => clearTimeout(timer);
 }
 const cache = new Map();
-export function RoutePreview({ pins, onDistance, from, to }) {
+export function RoutePreview({ pins, onDistance, onFail, from, to }) {
   const { t } = useApp();
   const [attempt, retry] = useState(0);
   const valid = Array.isArray(pins) && pins.length === 2 && pins.every(p =>
@@ -101,15 +106,21 @@ export function RoutePreview({ pins, onDistance, from, to }) {
       Linking.openURL('https://www.google.com/maps/dir/?api=1&travelmode=walking&origin=' +
         encodeURIComponent(from) + '&destination=' + encodeURIComponent(to))} />;
   }
-  return <MapLine key={key + attempt} pairKey={key} onDistance={onDistance} retry={() => retry(n => n + 1)} />;
+  return <MapLine key={key + attempt} pairKey={key} onDistance={onDistance} onFail={onFail}
+    retry={() => retry(n => n + 1)} />;
 }
 
-function MapLine({ pairKey, onDistance, retry }) {
+function MapLine({ pairKey, onDistance, onFail, retry }) {
   const { t } = useApp();
   const [result, setResult] = useState(null);
   const [failed, fail] = useState(false);
   const callback = useRef(onDistance);
   callback.current = onDistance;
+  const failure = useRef(onFail);
+  failure.current = onFail;
+  // Shared by the fetch, the WebView and the tile errors; lives at component
+  // scope so the JSX handlers can call it too.
+  function markFailed() { fail(true); failure.current?.(); }
   useEffect(() => {
     let stale = false;
     const controller = new AbortController();
@@ -123,7 +134,7 @@ function MapLine({ pairKey, onDistance, retry }) {
       const timeout = setTimeout(() => controller.abort(), 15000);
       try {
         const pair = JSON.parse(pairKey).map(([lat,lng]) => lng + ',' + lat).join(';');
-        const response = await fetch('https://routing.openstreetmap.de/routed-foot/route/v1/driving/' + pair + '?overview=simplified&geometries=geojson', {
+        const response = await fetch(ROUTING_API + pair + '?overview=simplified&geometries=geojson', {
           headers: { 'User-Agent': 'ViharHub/1.1 (Jain Vihar Seva)' }, signal: controller.signal,
         });
         const data = await response.json();
@@ -134,7 +145,7 @@ function MapLine({ pairKey, onDistance, retry }) {
         if (cache.size >= 50) cache.delete(cache.keys().next().value);
         cache.set(pairKey, value);
         show(value);
-      } catch { if (!stale) fail(true); }
+      } catch { if (!stale) markFailed(); }
       finally { clearTimeout(timeout); }
     });
     return () => { stale = true; cancel(); controller.abort(); };
@@ -146,7 +157,7 @@ function MapLine({ pairKey, onDistance, retry }) {
       <WebView originWhitelist={['*']} source={{ html }} scrollEnabled={false}
         applicationNameForUserAgent="ViharHub/1.1"
         injectedJavaScript={`if(window.draw)window.draw(${pairKey},${JSON.stringify(result.line)});true;`}
-        onError={() => fail(true)} onMessage={e => { if (e.nativeEvent.data === '"error"') fail(true); }} />
+        onError={markFailed} onMessage={e => { if (e.nativeEvent.data === '"error"') markFailed(); }} />
     </View>
     <Text style={s.text}>{t('map_estimate')} · {result.km} km</Text>
   </View>;

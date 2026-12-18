@@ -22,7 +22,8 @@ async function snapshot(db, sql, actor) {
       FROM users u LEFT JOIN account_passwords p ON p.user_id=u.id WHERE status='approved'`,
       actor.id,...Array(4).fill([actor.id, Number(privileged)]).flat()),
     sql(`SELECT id,title,(SELECT count(*) FROM registrations WHERE vihar_id=vihars.id) participants,sangh_id sanghId,start_city startCity,destination,start_date startDate,end_date endDate,
-      approval_status approvalStatus,distance_km distanceKm,schedule,route_note routeNote,created_by createdBy
+      approval_status approvalStatus,distance_km distanceKm,schedule,route_note routeNote,created_by createdBy,
+      (SELECT uploaded_at FROM vihar_photos WHERE vihar_id=vihars.id) photoVersion
       FROM vihars WHERE approval_status='approved' AND status!='cancelled' ORDER BY start_date DESC`),
     sql(`SELECT r.vihar_id viharId,r.day_number day,r.from_city "from",r.to_city "to",r.distance_km km,r.pins
       FROM routes r JOIN vihars v ON v.id=r.vihar_id WHERE v.approval_status='approved' ORDER BY r.vihar_id,r.day_number`),
@@ -58,11 +59,13 @@ async function handle(request, db, secret) {
     check(await sql('SELECT version FROM app_revision WHERE id=1').first(),'Database unavailable.',503);
     return json({ service:'Vihar Hub', database:'D1', ok:true });
   }
-  const read = path === '/state';
-  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/register','/attendance','/attendance/admin','/saints'].includes(path), 'Not found.',404);
+  const photo = path === '/photo';
+  const read = path === '/state' || photo;
+  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/vihars/photo','/vihars/photo/remove','/photo','/register','/attendance','/attendance/admin','/saints'].includes(path), 'Not found.',404);
   check(request.method === (read ? 'GET' : 'POST'),'Method not allowed.',405);
   const raw = await request.text();
-  check(raw.length <= 64000,'Request too large.',413);
+  // A group photo arrives as a base64 data URL, so that one route gets more room.
+  check(raw.length <= (path === '/vihars/photo' ? 1500000 : 64000),'Request too large.',413);
   let body;
   try { body = JSON.parse(raw || '{}'); } catch { check(false,'Invalid request.'); }
   check(body && typeof body === 'object','Invalid request.');
@@ -77,11 +80,45 @@ async function handle(request, db, secret) {
   check(actor,'Please sign in again.',401);
   const tag = '"' + actor.id + '-' + actor.version + '-' + day() + '"';
   if (read && request.headers.get('If-None-Match') === tag) return new Response(null,{status:304,headers:{ETag:tag}});
+  if (photo) {
+    // Group photos are readable by any signed-in member; they are never public.
+    const photoId = fieldId(new URL(request.url).searchParams.get('viharId') || '');
+    const row = await sql('SELECT mime,bytes,uploaded_at FROM vihar_photos WHERE vihar_id=?',photoId).first();
+    check(row,'No photo for this Vihar.',404);
+    return new Response(row.bytes, { headers: {
+      'Content-Type': row.mime,
+      'Content-Disposition': 'inline',
+      'Cache-Control': 'private, max-age=604800, immutable',
+      ETag: '"' + row.uploaded_at + '"',
+    }});
+  }
   if (path === '/logout') {
     await identity.api.signOut({ headers });
     return json({});
   }
   let id;
+  if (path === '/vihars/photo' || path === '/vihars/photo/remove') {
+    check(admin(actor.role),'Only admins can change the group photo.',403);
+    id = fieldId(body.viharId);
+    check(await sql("SELECT id FROM vihars WHERE id=? AND approval_status='approved'",id).first(),'Vihar not found.',404);
+    if (path === '/vihars/photo/remove') {
+      await sql('DELETE FROM vihar_photos WHERE vihar_id=?',id).run();
+      return json({ ...await snapshot(db,sql,actor), id });
+    }
+    const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(String(body.dataUrl || ''));
+    check(match,'Choose a JPEG, PNG or WebP photo.');
+    const mime = match[1] === 'jpg' ? 'image/jpeg' : 'image/' + match[1];
+    let bytes;
+    try { bytes = Uint8Array.from(atob(match[2]), c => c.charCodeAt(0)); }
+    catch { check(false,'Choose a valid photo.'); }
+    check(bytes.length > 1024,'Choose a valid photo.');
+    // Keep each row under D1's value ceiling; the app downscales before upload.
+    check(bytes.length <= 850000,'That photo is too large. Try a smaller one.',413);
+    await sql(`INSERT INTO vihar_photos(vihar_id,mime,bytes,uploaded_by,uploaded_at) VALUES(?,?,?,?,?)
+      ON CONFLICT(vihar_id) DO UPDATE SET mime=excluded.mime,bytes=excluded.bytes,
+      uploaded_by=excluded.uploaded_by,uploaded_at=excluded.uploaded_at`,
+      id,mime,bytes,actor.id,new Date().toISOString()).run();
+  }
   if (path === '/vihars' || path === '/vihars/edit') {
     check(admin(actor.role),'Only admins can publish Vihars.',403);
     const v = viharData(body,(await sql("SELECT id,status FROM sanghs WHERE status='approved'").all()).results, path === '/vihars/edit');

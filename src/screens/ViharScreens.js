@@ -7,6 +7,8 @@ import { COLORS, FONTS, canAdmin, formatDate, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
 import { Avatar, EmptyState, PrimaryButton } from '../components/ui';
 import { Page, RouteCard } from '../components/Accessible';
+import { downloadPhotoToGallery } from '../services/media';
+import { AuthedImage } from '../components/AuthedImage';
 
 // Mistral editorial palette (DESIGN.md): ink text on white/cream panels,
 // primaryDeep orange for icons and actions. White on primaryDeep passes AA
@@ -59,9 +61,26 @@ export function ViharListScreen({ navigate }) {
 
 // Screen 3 - Vihar Details
 export function ViharDetailScreen({ viharId, navigate, goBack }) {
-  const { state, currentUser, userById, sanghById, registerForVihar, isRegistered, markAttendance, t, language } = useApp();
+  const { state, currentUser, userById, sanghById, registerForVihar, isRegistered, markAttendance,
+    photoSource, t, language } = useApp();
   const v = state.vihars.find((x) => x.id === viharId && x.approvalStatus === 'approved');
   const [feedback, setFeedback] = useState(null);
+  const [photoNote, setPhotoNote] = useState(null);
+  const [savingPhoto, setSavingPhoto] = useState(false);
+
+  async function downloadGroupPhoto() {
+    if (!v || savingPhoto) return;
+    setSavingPhoto(true);
+    setPhotoNote(null);
+    try {
+      await downloadPhotoToGallery(photoSource(v.id, v.photoVersion), 'vihar-group-' + v.id.slice(0, 8));
+      setPhotoNote({ ok: true, text: t('photo_saved_gallery') });
+    } catch (error) {
+      setPhotoNote({ ok: false, text: error.code === 'permission' ? t('photo_permission_needed') : t('photo_download_failed') });
+    } finally {
+      setSavingPhoto(false);
+    }
+  }
 
   if (!v) {
     return (
@@ -102,6 +121,19 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
       <SectionCard icon="time-outline" title={t('assembly_schedule_title')}>
         <Text style={styles.body}>{v.schedule || t('schedule_tba')}</Text>
       </SectionCard>
+
+      {!!v.photoVersion && (
+        <SectionCard icon="image-outline" title={t('group_photo_title')}>
+          <AuthedImage source={photoSource(v.id, v.photoVersion)} style={styles.photo}
+            accessibilityLabel={t('group_photo_title')} />
+          {!!photoNote && (
+            <Text accessibilityRole={photoNote.ok ? undefined : 'alert'} accessibilityLiveRegion="polite"
+              style={photoNote.ok ? styles.photoNoteOk : styles.feedback}>{photoNote.text}</Text>
+          )}
+          <PrimaryButton icon="download-outline" title={savingPhoto ? t('please_wait') : t('photo_download')}
+            disabled={savingPhoto} onPress={downloadGroupPhoto} style={styles.bigButton} />
+        </SectionCard>
+      )}
 
       <SectionCard icon={registered ? 'checkmark-circle-outline' : 'person-add-outline'} title={t('registration_title')}>
         {isErrorMsg && <Text accessibilityRole="alert" style={styles.feedback}>{feedback.error}</Text>}
@@ -315,6 +347,8 @@ const styles = StyleSheet.create({
     color: COLORS.ink,
     flexShrink: 1,
   },
+  photo: { width: '100%', aspectRatio: 4 / 3, borderRadius: 12, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },
+  photoNoteOk: { fontFamily: FONTS.medium, fontSize: 17, lineHeight: 24, color: COLORS.green, backgroundColor: COLORS.greenBg, padding: 12, borderRadius: 10 },
   note: {
     flexShrink: 1,
     minWidth: 0,

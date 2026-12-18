@@ -315,6 +315,14 @@ export function AppProvider({ children }) {
     logout,
     editVihar: data => submit('/vihars/edit', data),
     deleteVihar: viharId => submit('/vihars/delete', { viharId }),
+    // Group photos are read through the API with the session token, never from
+    // a public URL. `version` busts the image cache when an admin replaces it.
+    photoSource: (viharId, version) => ({
+      uri: API + '/photo?viharId=' + encodeURIComponent(viharId) + (version ? '&v=' + encodeURIComponent(version) : ''),
+      headers: session.current ? { Authorization: 'Bearer ' + session.current } : {},
+    }),
+    uploadPhoto: (viharId, dataUrl) => submit('/vihars/photo', { viharId, dataUrl }),
+    removePhoto: viharId => submit('/vihars/photo/remove', { viharId }),
     createVihar: data => submit('/vihars', data),
     isRegistered: (viharId, userId) => !!state?.registrations?.some(r => r.viharId === viharId && r.userId === userId),
     registerForVihar: viharId => submit('/register', { viharId }),
