@@ -1,6 +1,6 @@
 {
   "name": "jain-vihar-seva",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Vihar Hub - Connecting Jain Vihar Sevaks Across India. One Common Platform for Vihar Sevaks, Sanghs and Coordinators.",
   "main": "node_modules/expo/AppEntry.js",
   "scripts": {
