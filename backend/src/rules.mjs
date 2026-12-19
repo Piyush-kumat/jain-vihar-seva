@@ -7,6 +7,19 @@ function field(value, label, max = 100) {
   check(typeof value === 'string' && value.trim() && value.length <= max, 'Check ' + label + '.');
   return value.trim();
 }
+function optionalName(value, message) {
+  if (value === undefined || value === null) return '';
+  check(typeof value === 'string' && value.length <= 150, message);
+  return value.trim();
+}
+function optionalCount(value, message) {
+  if (value === undefined || value === null || value === '') return null;
+  const valid = typeof value === 'number' ||
+    (typeof value === 'string' && /^\s*\d+\s*$/.test(value));
+  const parsed = valid ? Number(value) : NaN;
+  check(Number.isInteger(parsed) && parsed >= 1 && parsed <= 500, message);
+  return parsed;
+}
 function viharData(data, sanghs, editing = false) {
   const { startDate, endDate, sanghId } = data;
   for (const date of [startDate, endDate]) {
@@ -16,19 +29,10 @@ function viharData(data, sanghs, editing = false) {
   check(endDate >= startDate && (editing || endDate >= day()), 'The end date must be today or later and on or after the start date.');
   check(sanghs.some(s => s.id === sanghId && s.status === 'approved'), 'Choose a Sangh.');
   const title = field(data.title, 'the Vihar name', 150);
-  let sadhuName = '';
-  if (data.sadhuName !== undefined && data.sadhuName !== null) {
-    check(typeof data.sadhuName === 'string' && data.sadhuName.length <= 150, 'Check the Sadhu / Sadhvi name.');
-    sadhuName = data.sadhuName.trim();
-  }
-  let sadhuCount = null;
-  if (data.sadhuCount !== undefined && data.sadhuCount !== null && data.sadhuCount !== '') {
-    const validCount = typeof data.sadhuCount === 'number' ||
-      (typeof data.sadhuCount === 'string' && /^\s*\d+\s*$/.test(data.sadhuCount));
-    const parsedCount = validCount ? Number(data.sadhuCount) : NaN;
-    check(Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 500, 'Enter the number of Sadhu / Sadhvi Ji (1–500).');
-    sadhuCount = parsedCount;
-  }
+  const sadhuName = optionalName(data.sadhuName, 'Check the Sadhu name.');
+  const sadhuCount = optionalCount(data.sadhuCount, 'Enter the number of Sadhus (1–500).');
+  const sadhviName = optionalName(data.sadhviName, 'Check the Sadhvi name.');
+  const sadhviCount = optionalCount(data.sadhviCount, 'Enter the number of Sadhvis (1–500).');
   let startSlot = '';
   if (data.startSlot !== undefined && data.startSlot !== null && data.startSlot !== '') {
     check(typeof data.startSlot === 'string', 'Choose Morning, Afternoon or Evening for Vihar start time.');
@@ -69,7 +73,7 @@ function viharData(data, sanghs, editing = false) {
     return { day: index + 1, from, to, km, ...(pins && { pins }) };
   });
   check(routeSegments.length <= 1 + (Date.parse(endDate) - Date.parse(startDate)) / 86400000, 'The route has more days than the date range.');
-  return { title, startDate, endDate, sanghId, sadhuName, sadhuCount, startSlot, schedule, routeNote, startCity, destination,
+  return { title, startDate, endDate, sanghId, sadhuName, sadhuCount, sadhviName, sadhviCount, startSlot, schedule, routeNote, startCity, destination,
     distanceKm: Number(distanceKm.toFixed(2)), routeSegments };
 }
 

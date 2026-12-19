@@ -11,7 +11,7 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
   assert.equal(new Set(regions).size,36);
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -106,7 +106,7 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
 test('admin attendance marking and saint approval', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -203,7 +203,7 @@ test('admin attendance marking and saint approval', async t => {
 test('group photo: admin only, stored once, served to members, removable', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -296,7 +296,7 @@ test('group photo: admin only, stored once, served to members, removable', async
 test('member self-withdraw and admin participant removal', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -461,7 +461,7 @@ test('member self-withdraw and admin participant removal', async t => {
 test('signed-in users can edit profile details, mobile number and password', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -568,7 +568,7 @@ test('signed-in users can edit profile details, mobile number and password', asy
 test('group photo: GET /photo returns exact binary bytes when D1 returns BLOB as plain JS Array', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const toD1Row = row => {
     if (!row || typeof row !== 'object') return row;
@@ -659,7 +659,7 @@ test('group photo: GET /photo returns exact binary bytes when D1 returns BLOB as
 test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy compatibility', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot']) {
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) {
     db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
   }
   const BETTER_AUTH_SECRET = crypto.randomUUID();
@@ -699,9 +699,10 @@ test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy co
     routeSegments: [{ to: 'Temple', km: 2.5 }],
   };
 
-  // Creating with sadhuName, sadhuCount, startSlot: 'morning' and empty schedule succeeds and persists in snapshot.
+  // 1. Sadhu-only Vihar: sadhuName, sadhuCount populated; sadhviName='', sadhviCount=null.
   const created = await call('vihars', {
     ...base,
+    title: 'Sadhu Morning Vihar',
     sadhuName: '  Acharya Shri Vidyasagar Ji  ',
     sadhuCount: '7',
     startSlot: '  Morning  ',
@@ -710,6 +711,8 @@ test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy co
   const first = created.state.vihars.find(v => v.id === created.id);
   assert.equal(first.sadhuName, 'Acharya Shri Vidyasagar Ji');
   assert.equal(first.sadhuCount, 7);
+  assert.equal(first.sadhviName, '');
+  assert.equal(first.sadhviCount, null);
   assert.equal(first.startSlot, 'morning');
   assert.equal(first.schedule, '');
 
@@ -717,38 +720,101 @@ test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy co
   const fetchedFirst = fetched.state.vihars.find(v => v.id === created.id);
   assert.equal(fetchedFirst.sadhuName, 'Acharya Shri Vidyasagar Ji');
   assert.equal(fetchedFirst.sadhuCount, 7);
+  assert.equal(fetchedFirst.sadhviName, '');
+  assert.equal(fetchedFirst.sadhviCount, null);
   assert.equal(fetchedFirst.startSlot, 'morning');
   assert.equal(fetchedFirst.schedule, '');
 
-  // Editing updates sadhuName, sadhuCount, and startSlot to evening and afternoon cleanly.
-  const evening = await call('vihars/edit', {
+  // 2. Sadhvi-only Vihar: sadhviName, sadhviCount populated; sadhuName='', sadhuCount=null.
+  const sadhviOnly = await call('vihars', {
     ...base,
-    viharId: created.id,
-    sadhuName: 'Muni Shri Pramansagar Ji',
+    title: 'Sadhvi Morning Vihar',
+    sadhviName: '  Sadhvi Shri Ratnaprabha Ji  ',
+    sadhviCount: '4',
+    startSlot: 'morning',
+    schedule: '',
+  }, admin.token);
+  const sadhviRow = sadhviOnly.state.vihars.find(v => v.id === sadhviOnly.id);
+  assert.equal(sadhviRow.sadhuName, '');
+  assert.equal(sadhviRow.sadhuCount, null);
+  assert.equal(sadhviRow.sadhviName, 'Sadhvi Shri Ratnaprabha Ji');
+  assert.equal(sadhviRow.sadhviCount, 4);
+  assert.equal(sadhviRow.startSlot, 'morning');
+
+  // 3. Combined Vihar with BOTH separate Sadhu and Sadhvi sections populated & edited independently.
+  const combined = await call('vihars', {
+    ...base,
+    title: 'Combined Sangh Vihar',
+    sadhuName: '  Muni Shri Pramansagar Ji  ',
+    sadhuCount: 6,
+    sadhviName: '  Aryika Shri Vishuddhamati Ji  ',
+    sadhviCount: 9,
+    startSlot: 'morning',
+    schedule: '6:00 AM at Upashray',
+  }, admin.token);
+  const combinedRow = combined.state.vihars.find(v => v.id === combined.id);
+  assert.equal(combinedRow.sadhuName, 'Muni Shri Pramansagar Ji');
+  assert.equal(combinedRow.sadhuCount, 6);
+  assert.equal(combinedRow.sadhviName, 'Aryika Shri Vishuddhamati Ji');
+  assert.equal(combinedRow.sadhviCount, 9);
+
+  // Edit Sadhu details independently while preserving Sadhvi details.
+  const editedSadhu = await call('vihars/edit', {
+    ...base,
+    viharId: combined.id,
+    title: 'Combined Sangh Vihar',
+    sadhuName: 'Acharya Shri Samaysagar Ji',
     sadhuCount: 12,
+    sadhviName: 'Aryika Shri Vishuddhamati Ji',
+    sadhviCount: 9,
     startSlot: 'evening',
     schedule: '5:30 PM at Upashray',
   }, admin.token);
-  const afterEvening = evening.state.vihars.find(v => v.id === created.id);
-  assert.equal(afterEvening.sadhuName, 'Muni Shri Pramansagar Ji');
-  assert.equal(afterEvening.sadhuCount, 12);
-  assert.equal(afterEvening.startSlot, 'evening');
-  assert.equal(afterEvening.schedule, '5:30 PM at Upashray');
+  const afterEditedSadhu = editedSadhu.state.vihars.find(v => v.id === combined.id);
+  assert.equal(afterEditedSadhu.sadhuName, 'Acharya Shri Samaysagar Ji');
+  assert.equal(afterEditedSadhu.sadhuCount, 12);
+  assert.equal(afterEditedSadhu.sadhviName, 'Aryika Shri Vishuddhamati Ji');
+  assert.equal(afterEditedSadhu.sadhviCount, 9);
+  assert.equal(afterEditedSadhu.startSlot, 'evening');
+  assert.equal(afterEditedSadhu.schedule, '5:30 PM at Upashray');
 
-  const afternoon = await call('vihars/edit', {
+  // Edit Sadhvi details independently and clear Sadhu details while preserving Sadhvi.
+  const editedSadhvi = await call('vihars/edit', {
     ...base,
-    viharId: created.id,
+    viharId: combined.id,
+    title: 'Combined Sangh Vihar',
     sadhuName: '',
     sadhuCount: null,
+    sadhviName: 'Sadhvi Shri Kanakprabha Ji',
+    sadhviCount: '15',
     startSlot: 'afternoon',
   }, admin.token);
-  const afterAfternoon = afternoon.state.vihars.find(v => v.id === created.id);
-  assert.equal(afterAfternoon.sadhuName, '');
-  assert.equal(afterAfternoon.sadhuCount, null);
-  assert.equal(afterAfternoon.startSlot, 'afternoon');
-  assert.equal(afterAfternoon.schedule, '');
+  const afterEditedSadhvi = editedSadhvi.state.vihars.find(v => v.id === combined.id);
+  assert.equal(afterEditedSadhvi.sadhuName, '');
+  assert.equal(afterEditedSadhvi.sadhuCount, null);
+  assert.equal(afterEditedSadhvi.sadhviName, 'Sadhvi Shri Kanakprabha Ji');
+  assert.equal(afterEditedSadhvi.sadhviCount, 15);
+  assert.equal(afterEditedSadhvi.startSlot, 'afternoon');
+  assert.equal(afterEditedSadhvi.schedule, '');
 
-  // Legacy creation with schedule and without sadhuName/sadhuCount/startSlot still works.
+  // Clear Sadhvi details too.
+  const clearedBoth = await call('vihars/edit', {
+    ...base,
+    viharId: combined.id,
+    title: 'Combined Sangh Vihar',
+    sadhuName: '',
+    sadhuCount: '',
+    sadhviName: '',
+    sadhviCount: null,
+    startSlot: 'afternoon',
+  }, admin.token);
+  const afterCleared = clearedBoth.state.vihars.find(v => v.id === combined.id);
+  assert.equal(afterCleared.sadhuName, '');
+  assert.equal(afterCleared.sadhuCount, null);
+  assert.equal(afterCleared.sadhviName, '');
+  assert.equal(afterCleared.sadhviCount, null);
+
+  // 4. Legacy creation with schedule and without sadhu/sadhvi/startSlot still works.
   const legacy = await call('vihars', {
     ...base,
     title: 'Legacy Vihar',
@@ -757,21 +823,27 @@ test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy co
   const legacyRow = legacy.state.vihars.find(v => v.id === legacy.id);
   assert.equal(legacyRow.sadhuName, '');
   assert.equal(legacyRow.sadhuCount, null);
+  assert.equal(legacyRow.sadhviName, '');
+  assert.equal(legacyRow.sadhviCount, null);
   assert.equal(legacyRow.startSlot, '');
   assert.equal(legacyRow.schedule, '6:00 AM at Sangh Gate');
 
-  // Validation rejections.
+  // 5. Validation rejections for Sadhu and Sadhvi fields independently.
   for (const badCount of [0, -2, 2.5, 501, true, false, 'abc', '-2', '2.5', '0', '501', {}]) {
-    const err = await call('vihars', { ...base, title: 'Bad Count', startSlot: 'morning', sadhuCount: badCount }, admin.token, 400);
-    assert.equal(err.error, 'Enter the number of Sadhu / Sadhvi Ji (1–500).');
+    const sadhuErr = await call('vihars', { ...base, title: 'Bad Sadhu Count', startSlot: 'morning', sadhuCount: badCount }, admin.token, 400);
+    assert.equal(sadhuErr.error, 'Enter the number of Sadhus (1–500).');
+    const sadhviErr = await call('vihars', { ...base, title: 'Bad Sadhvi Count', startSlot: 'morning', sadhviCount: badCount }, admin.token, 400);
+    assert.equal(sadhviErr.error, 'Enter the number of Sadhvis (1–500).');
   }
   for (const badSlot of ['midnight', 'night', '   ', 123, true]) {
     const err = await call('vihars', { ...base, title: 'Bad Slot', startSlot: badSlot, schedule: '6 AM' }, admin.token, 400);
     assert.equal(err.error, 'Choose Morning, Afternoon or Evening for Vihar start time.');
   }
   for (const badName of ['x'.repeat(151), 123, true]) {
-    const err = await call('vihars', { ...base, title: 'Bad Name', startSlot: 'morning', sadhuName: badName }, admin.token, 400);
-    assert.equal(err.error, 'Check the Sadhu / Sadhvi name.');
+    const sadhuErr = await call('vihars', { ...base, title: 'Bad Sadhu Name', startSlot: 'morning', sadhuName: badName }, admin.token, 400);
+    assert.equal(sadhuErr.error, 'Check the Sadhu name.');
+    const sadhviErr = await call('vihars', { ...base, title: 'Bad Sadhvi Name', startSlot: 'morning', sadhviName: badName }, admin.token, 400);
+    assert.equal(sadhviErr.error, 'Check the Sadhvi name.');
   }
   // Missing both startSlot and schedule is rejected; non-string schedule with startSlot is also rejected.
   assert.equal((await call('vihars', { ...base, title: 'No Slot Or Schedule' }, admin.token, 400)).error,
@@ -784,6 +856,8 @@ test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy co
   // SQLite CHECK constraints protect the DB columns directly as well.
   assert.throws(() => db.prepare('UPDATE vihars SET sadhu_count=0 WHERE id=?').run(created.id));
   assert.throws(() => db.prepare('UPDATE vihars SET sadhu_count=501 WHERE id=?').run(created.id));
+  assert.throws(() => db.prepare('UPDATE vihars SET sadhvi_count=0 WHERE id=?').run(created.id));
+  assert.throws(() => db.prepare('UPDATE vihars SET sadhvi_count=501 WHERE id=?').run(created.id));
   assert.throws(() => db.prepare("UPDATE vihars SET start_slot='midnight' WHERE id=?").run(created.id));
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
 });

@@ -41,6 +41,13 @@ function sadhuSummary(v, tp) {
   ].filter(Boolean).join(' · ');
 }
 
+function sadhviSummary(v, tp) {
+  return [
+    String(v.sadhviName || '').trim(),
+    v.sadhviCount > 0 ? tp('sadhvi_count_value', v.sadhviCount) : '',
+  ].filter(Boolean).join(' · ');
+}
+
 const ROLE_KEYS = {
   'Super Admin': 'role_super_admin', 'State Admin': 'role_state_admin',
   'City Coordinator': 'role_city_coordinator', 'Sangh Coordinator': 'role_sangh_coordinator',
@@ -84,15 +91,20 @@ function ViharManageRow({ v, state, currentUser, onPress }) {
   const status = statusOf(v);
   const { registered, attended } = countsFor(state, v.id);
   const mine = v.createdBy === currentUser?.id;
-  const sadhuLine = sadhuSummary(v, tp);
+  const sadhuValue = sadhuSummary(v, tp);
+  const sadhviValue = sadhviSummary(v, tp);
+  const sadhuLine = sadhuValue ? `${t('sadhu_section_title')}: ${sadhuValue}` : '';
+  const sadhviLine = sadhviValue ? `${t('sadhvi_section_title')}: ${sadhviValue}` : '';
   const slot = START_SLOTS[v.startSlot] || null;
-  const sadhuSlotMeta = [sadhuLine, slot ? t(slot.labelKey) : ''].filter(Boolean).join(' · ');
+  const slotLabel = slot ? t(slot.labelKey) : '';
   return (
     <Pressable accessibilityRole="button"
       accessibilityLabel={[
         v.title,
         t(status.labelKey),
-        sadhuSlotMeta,
+        sadhuLine,
+        sadhviLine,
+        slotLabel,
         t('regs_attended_line', { regs: registered, att: attended }),
         mine ? t('you_published_participant') : '',
       ].filter(Boolean).join(', ')}
@@ -104,10 +116,22 @@ function ViharManageRow({ v, state, currentUser, onPress }) {
           <Text style={[s.statusChipText, { color: status.fg }]}>{t(status.labelKey)}</Text>
         </View>
       </View>
-      {!!sadhuSlotMeta && (
+      {!!sadhuLine && (
         <View style={s.sadhuMetaRow}>
-          <Ionicons accessible={false} name={sadhuLine ? 'flower-outline' : slot.icon} size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
-          <Text style={s.sadhuMetaText}>{sadhuSlotMeta}</Text>
+          <Ionicons accessible={false} name="person-outline" size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
+          <Text style={s.sadhuMetaText}>{sadhuLine}</Text>
+        </View>
+      )}
+      {!!sadhviLine && (
+        <View style={s.sadhuMetaRow}>
+          <Ionicons accessible={false} name="flower-outline" size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
+          <Text style={s.sadhuMetaText}>{sadhviLine}</Text>
+        </View>
+      )}
+      {!!slot && (
+        <View style={s.sadhuMetaRow}>
+          <Ionicons accessible={false} name={slot.icon} size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
+          <Text style={s.meta}>{slotLabel}</Text>
         </View>
       )}
       <Text style={s.meta}>{formatDate(v.startDate, language)} – {formatDate(v.endDate, language)} · {v.distanceKm} km</Text>
@@ -129,9 +153,11 @@ export function AdminDashboardScreen({ navigate }) {
   const featured = byStart.find(v => statusKeyOf(v) === 'active') || byStart.find(v => statusKeyOf(v) === 'planned');
   const featuredStatus = featured ? statusOf(featured) : null;
   const featuredCounts = featured ? countsFor(state, featured.id) : null;
-  const featuredSadhu = featured ? sadhuSummary(featured, tp) : '';
+  const featuredSadhuValue = featured ? sadhuSummary(featured, tp) : '';
+  const featuredSadhviValue = featured ? sadhviSummary(featured, tp) : '';
+  const featuredSadhuLine = featuredSadhuValue ? `${t('sadhu_section_title')}: ${featuredSadhuValue}` : '';
+  const featuredSadhviLine = featuredSadhviValue ? `${t('sadhvi_section_title')}: ${featuredSadhviValue}` : '';
   const featuredSlot = featured ? (START_SLOTS[featured.startSlot] || null) : null;
-  const featuredSadhuSlot = [featuredSadhu, featuredSlot ? t(featuredSlot.labelKey) : ''].filter(Boolean).join(' · ');
   const firstName = String(currentUser?.name || '').trim().split(' ')[0];
   return (
     <Page title={t('dashboard_title')} right={<AdminChip />}>
@@ -154,10 +180,22 @@ export function AdminDashboardScreen({ navigate }) {
             </View>
           </View>
           <Text style={s.viharTitle}>{featured.title}</Text>
-          {!!featuredSadhuSlot && (
+          {!!featuredSadhuLine && (
             <View style={s.sadhuMetaRow}>
-              <Ionicons accessible={false} name={featuredSadhu ? 'flower-outline' : featuredSlot.icon} size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
-              <Text style={s.sadhuMetaText}>{featuredSadhuSlot}</Text>
+              <Ionicons accessible={false} name="person-outline" size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
+              <Text style={s.sadhuMetaText}>{featuredSadhuLine}</Text>
+            </View>
+          )}
+          {!!featuredSadhviLine && (
+            <View style={s.sadhuMetaRow}>
+              <Ionicons accessible={false} name="flower-outline" size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
+              <Text style={s.sadhuMetaText}>{featuredSadhviLine}</Text>
+            </View>
+          )}
+          {!!featuredSlot && (
+            <View style={s.sadhuMetaRow}>
+              <Ionicons accessible={false} name={featuredSlot.icon} size={18} color={COLORS.primaryDeep} style={s.sadhuMetaIcon} />
+              <Text style={s.meta}>{t(featuredSlot.labelKey)}</Text>
             </View>
           )}
           <Text style={s.meta}>{formatDate(featured.startDate, language)} – {formatDate(featured.endDate, language)} · {t('route_line', { start: featured.startCity, dest: featured.destination, km: featured.distanceKm })}</Text>
@@ -354,6 +392,8 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
       title: vihar.title,
       sadhuName: vihar.sadhuName || '',
       sadhuCount: vihar.sadhuCount || 0,
+      sadhviName: vihar.sadhviName || '',
+      sadhviCount: vihar.sadhviCount || 0,
       startSlotLabel: slotInfo ? t(slotInfo.labelKey) : '',
       route: t('route_line', { start: vihar.startCity, dest: vihar.destination, km: vihar.distanceKm }),
       startCity: vihar.startCity,
@@ -374,6 +414,8 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         statusBadge: t(statusBadgeKey),
         sadhuLabel: t('poster_sadhu_label'),
         sadhuCountBadge: vihar.sadhuCount > 0 ? tp('sadhu_count_value', vihar.sadhuCount) : '',
+        sadhviLabel: t('poster_sadhvi_label'),
+        sadhviCountBadge: vihar.sadhviCount > 0 ? tp('sadhvi_count_value', vihar.sadhviCount) : '',
         from: t('poster_from'),
         to: t('poster_to'),
         route: t('poster_route_word'),
@@ -406,6 +448,7 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   }
   const totalKm = v.distanceKm;
   const sadhuLine = sadhuSummary(v, tp);
+  const sadhviLine = sadhviSummary(v, tp);
   const slotInfo = START_SLOTS[v.startSlot] || null;
   const assemblyText = [slotInfo ? t(slotInfo.labelKey) : '', String(v.schedule || '').trim()].filter(Boolean).join(' · ');
   const isErrorMsg = feedback && !feedback.ok;
@@ -455,7 +498,10 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         </View>
         <Text style={s.meta}>{t('route_line', { start: v.startCity, dest: v.destination, km: totalKm })}</Text>
         {!!sadhuLine && (
-          <ManageRow icon="person-outline" label={t('sadhu_name_word')} value={sadhuLine} />
+          <ManageRow icon="person-outline" label={t('sadhu_section_title')} value={sadhuLine} />
+        )}
+        {!!sadhviLine && (
+          <ManageRow icon="flower-outline" label={t('sadhvi_section_title')} value={sadhviLine} />
         )}
         <ManageRow icon="calendar-outline" label={t('dates_word')} value={!v.endDate || v.startDate === v.endDate ? formatDate(v.startDate, language) : t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) })} />
         <ManageRow icon="people-outline" label={t('organising_sangh_word')} value={sanghById(v.sanghId)?.name || v.sanghId} />

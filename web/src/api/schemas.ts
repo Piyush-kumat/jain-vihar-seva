@@ -27,6 +27,8 @@ export const viharSchema = z.object({
   photoVersion: z.string().nullish(),
   sadhuName: z.string().nullish(),
   sadhuCount: z.number().int().nullish(),
+  sadhviName: z.string().nullish(),
+  sadhviCount: z.number().int().nullish(),
   startSlot: z.string().nullish(),
   schedule: z.string().nullish(),
 });

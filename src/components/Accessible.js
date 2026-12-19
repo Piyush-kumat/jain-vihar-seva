@@ -83,16 +83,23 @@ export function RouteCard({ vihar, onPress, featured }) {
   const todayRec = state.attendance.find(a => a.viharId === vihar.id && a.userId === currentUser.id && a.date === today);
   const todayLabel = todayRec ? t(todayRec.verified ? 'marked_present_today' : 'checkin_awaiting_short') : t('registered_word');
   const action = ended || todayRec || (joined && !active) ? t('action_view_details') : joined ? t('action_view_checkin') : t('action_view_register');
-  const sadhuText = [
+  const sadhuValue = [
     String(vihar.sadhuName || '').trim(),
     vihar.sadhuCount > 0 ? tp('sadhu_count_value', vihar.sadhuCount) : '',
   ].filter(Boolean).join(' · ');
+  const sadhuLine = sadhuValue ? `${t('sadhu_section_title')}: ${sadhuValue}` : '';
+  const sadhviValue = [
+    String(vihar.sadhviName || '').trim(),
+    vihar.sadhviCount > 0 ? tp('sadhvi_count_value', vihar.sadhviCount) : '',
+  ].filter(Boolean).join(' · ');
+  const sadhviLine = sadhviValue ? `${t('sadhvi_section_title')}: ${sadhviValue}` : '';
   const slot = START_SLOTS[vihar.startSlot] || null;
   const slotLabel = slot ? t(slot.labelKey) : '';
   const cardA11yLabel = [
     status,
     slotLabel && `${t('start_slot_word')}: ${slotLabel}`,
-    sadhuText,
+    sadhuLine,
+    sadhviLine,
     t('a11y_from', { city: vihar.startCity }), formatDate(vihar.startDate, language),
     t('a11y_to', { city: vihar.destination }), formatDate(vihar.endDate, language), t('a11y_km', { km: vihar.distanceKm }),
     featured && vihar.schedule, joined && todayLabel,
@@ -120,10 +127,26 @@ export function RouteCard({ vihar, onPress, featured }) {
             <Text style={s.distance}>{vihar.distanceKm} km</Text>
           </View>
         </View>
-        {!!sadhuText && (
-          <View style={s.sadhuRow}>
-            <Ionicons accessible={false} name="flower-outline" size={20} color={PRIMARY_DEEP} style={s.sadhuIcon} />
-            <Text style={s.sadhuText}>{sadhuText}</Text>
+        {(!!sadhuValue || !!sadhviValue) && (
+          <View style={s.saintLinesWrap}>
+            {!!sadhuValue && (
+              <View style={s.sadhuRow}>
+                <Ionicons accessible={false} name="person-outline" size={20} color={PRIMARY_DEEP} style={s.sadhuIcon} />
+                <View style={s.saintTextCol}>
+                  <Text style={s.saintSectionLabel}>{t('sadhu_section_title')}</Text>
+                  <Text style={s.sadhuText}>{sadhuValue}</Text>
+                </View>
+              </View>
+            )}
+            {!!sadhviValue && (
+              <View style={s.sadhuRow}>
+                <Ionicons accessible={false} name="flower-outline" size={20} color={PRIMARY_DEEP} style={s.sadhuIcon} />
+                <View style={s.saintTextCol}>
+                  <Text style={s.saintSectionLabel}>{t('sadhvi_section_title')}</Text>
+                  <Text style={s.sadhuText}>{sadhviValue}</Text>
+                </View>
+              </View>
+            )}
           </View>
         )}
         <View>
@@ -221,6 +244,7 @@ const s = StyleSheet.create({
     paddingVertical: 4,
   },
   slotPillText: { fontFamily: FONTS.bold, fontSize: 14, lineHeight: 18, color: PRIMARY_DEEP },
+  saintLinesWrap: { gap: 8 },
   sadhuRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
@@ -233,7 +257,9 @@ const s = StyleSheet.create({
     paddingVertical: 9,
   },
   sadhuIcon: { marginTop: 2 },
-  sadhuText: { flex: 1, fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: INK },
+  saintTextCol: { flex: 1, minWidth: 0, gap: 2 },
+  saintSectionLabel: { fontFamily: FONTS.bold, fontSize: 13, lineHeight: 18, color: PRIMARY_DEEP },
+  sadhuText: { fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: INK, flexShrink: 1 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   status: { fontFamily: FONTS.bold, fontSize: 18, color: PRIMARY_DEEP },
   distance: { fontFamily: FONTS.bold, fontSize: 18, color: INK },

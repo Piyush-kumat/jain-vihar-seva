@@ -582,21 +582,58 @@ test('Vihar Sadhu / Sadhvi details and start session slot validate, edit and sur
     routeSegments: [{ to: 'Derasar', km: 3.5 }],
   };
 
-  // Creating with sadhuName, sadhuCount, startSlot: 'morning' and empty schedule succeeds.
-  const created = await call('vihars', admin.token, {
+  // 1. Sadhu-only Vihar: sadhuName, sadhuCount populated; sadhviName='', sadhviCount=null.
+  const sadhuOnly = await call('vihars', admin.token, {
     ...base,
+    title: 'Sadhu Only Vihar',
     sadhuName: '  Acharya Shri  ',
     sadhuCount: 5,
     startSlot: 'morning',
     schedule: '',
   });
-  const createdVihar = created.state.vihars.find(v => v.id === created.id);
-  assert.equal(createdVihar.sadhuName, 'Acharya Shri');
-  assert.equal(createdVihar.sadhuCount, 5);
-  assert.equal(createdVihar.startSlot, 'morning');
-  assert.equal(createdVihar.schedule, '');
+  const sadhuOnlyVihar = sadhuOnly.state.vihars.find(v => v.id === sadhuOnly.id);
+  assert.equal(sadhuOnlyVihar.sadhuName, 'Acharya Shri');
+  assert.equal(sadhuOnlyVihar.sadhuCount, 5);
+  assert.equal(sadhuOnlyVihar.sadhviName, '');
+  assert.equal(sadhuOnlyVihar.sadhviCount, null);
+  assert.equal(sadhuOnlyVihar.startSlot, 'morning');
+  assert.equal(sadhuOnlyVihar.schedule, '');
 
-  // Legacy creation with schedule and without the new fields still works.
+  // 2. Sadhvi-only Vihar: sadhviName, sadhviCount populated; sadhuName='', sadhuCount=null.
+  const sadhviOnly = await call('vihars', admin.token, {
+    ...base,
+    title: 'Sadhvi Only Vihar',
+    sadhviName: '  Sadhvi Shri Ratnaprabha Ji  ',
+    sadhviCount: '4',
+    startSlot: 'morning',
+    schedule: '',
+  });
+  const sadhviOnlyVihar = sadhviOnly.state.vihars.find(v => v.id === sadhviOnly.id);
+  assert.equal(sadhviOnlyVihar.sadhuName, '');
+  assert.equal(sadhviOnlyVihar.sadhuCount, null);
+  assert.equal(sadhviOnlyVihar.sadhviName, 'Sadhvi Shri Ratnaprabha Ji');
+  assert.equal(sadhviOnlyVihar.sadhviCount, 4);
+  assert.equal(sadhviOnlyVihar.startSlot, 'morning');
+  assert.equal(sadhviOnlyVihar.schedule, '');
+
+  // 3. Combined Vihar with both separate Sadhu and Sadhvi sections populated.
+  const combined = await call('vihars', admin.token, {
+    ...base,
+    title: 'Combined Sadhu Sadhvi Vihar',
+    sadhuName: '  Muni Shri Pramansagar Ji  ',
+    sadhuCount: 6,
+    sadhviName: '  Aryika Shri Vishuddhamati Ji  ',
+    sadhviCount: 8,
+    startSlot: 'morning',
+    schedule: '',
+  });
+  const combinedVihar = combined.state.vihars.find(v => v.id === combined.id);
+  assert.equal(combinedVihar.sadhuName, 'Muni Shri Pramansagar Ji');
+  assert.equal(combinedVihar.sadhuCount, 6);
+  assert.equal(combinedVihar.sadhviName, 'Aryika Shri Vishuddhamati Ji');
+  assert.equal(combinedVihar.sadhviCount, 8);
+
+  // 4. Legacy creation with schedule and without the new fields still works.
   const legacy = await call('vihars', admin.token, {
     ...base,
     title: 'Legacy Schedule Vihar',
@@ -605,57 +642,92 @@ test('Vihar Sadhu / Sadhvi details and start session slot validate, edit and sur
   const legacyVihar = legacy.state.vihars.find(v => v.id === legacy.id);
   assert.equal(legacyVihar.sadhuName, '');
   assert.equal(legacyVihar.sadhuCount, null);
+  assert.equal(legacyVihar.sadhviName, '');
+  assert.equal(legacyVihar.sadhviCount, null);
   assert.equal(legacyVihar.startSlot, '');
   assert.equal(legacyVihar.schedule, '6:00 AM at Temple Gate');
 
-  // Validation rejects invalid counts, slots, overly long names, and missing both startSlot and schedule.
+  // 5. Validation rejects invalid counts, slots, overly long names, and missing both startSlot and schedule.
   for (const badCount of [0, -2, 2.5, 501, true, 'abc']) {
-    await call('vihars', admin.token, { ...base, title: 'Invalid Count', startSlot: 'morning', sadhuCount: badCount }, 400);
+    const sadhuErr = await call('vihars', admin.token, { ...base, title: 'Invalid Sadhu Count', startSlot: 'morning', sadhuCount: badCount }, 400);
+    assert.equal(sadhuErr.error, 'Enter the number of Sadhus (1–500).');
+    const sadhviErr = await call('vihars', admin.token, { ...base, title: 'Invalid Sadhvi Count', startSlot: 'morning', sadhviCount: badCount }, 400);
+    assert.equal(sadhviErr.error, 'Enter the number of Sadhvis (1–500).');
   }
   await call('vihars', admin.token, { ...base, title: 'Invalid Slot', startSlot: 'midnight', schedule: '6 am' }, 400);
-  await call('vihars', admin.token, { ...base, title: 'Long Name', startSlot: 'morning', sadhuName: 'a'.repeat(151) }, 400);
+  const longSadhu = await call('vihars', admin.token, { ...base, title: 'Long Sadhu Name', startSlot: 'morning', sadhuName: 'a'.repeat(151) }, 400);
+  assert.equal(longSadhu.error, 'Check the Sadhu name.');
+  const longSadhvi = await call('vihars', admin.token, { ...base, title: 'Long Sadhvi Name', startSlot: 'morning', sadhviName: 'a'.repeat(151) }, 400);
+  assert.equal(longSadhvi.error, 'Check the Sadhvi name.');
   await call('vihars', admin.token, { ...base, title: 'Missing Both', startSlot: '', schedule: '' }, 400);
   await call('vihars', admin.token, { ...base, title: 'Omitted Both' }, 400);
 
-  // Edit updates sadhuName, sadhuCount, and startSlot to evening and afternoon cleanly.
+  // 6. Edit updates Sadhu and Sadhvi sections independently alongside startSlot.
   const editedEvening = await call('vihars/edit', admin.token, {
     ...base,
-    viharId: created.id,
-    sadhuName: 'Sadhvi Shri Ratnaprabha Ji',
+    viharId: combined.id,
+    title: 'Combined Sadhu Sadhvi Vihar',
+    sadhuName: 'Acharya Shri Samaysagar Ji',
     sadhuCount: '9',
+    sadhviName: 'Aryika Shri Vishuddhamati Ji',
+    sadhviCount: 8,
     startSlot: 'evening',
     schedule: '',
   });
-  const eveningVihar = editedEvening.state.vihars.find(v => v.id === created.id);
-  assert.equal(eveningVihar.sadhuName, 'Sadhvi Shri Ratnaprabha Ji');
+  const eveningVihar = editedEvening.state.vihars.find(v => v.id === combined.id);
+  assert.equal(eveningVihar.sadhuName, 'Acharya Shri Samaysagar Ji');
   assert.equal(eveningVihar.sadhuCount, 9);
+  assert.equal(eveningVihar.sadhviName, 'Aryika Shri Vishuddhamati Ji');
+  assert.equal(eveningVihar.sadhviCount, 8);
   assert.equal(eveningVihar.startSlot, 'evening');
 
   const editedAfternoon = await call('vihars/edit', admin.token, {
     ...base,
-    viharId: created.id,
-    sadhuName: 'Sadhvi Shri Ratnaprabha Ji',
-    sadhuCount: 11,
+    viharId: combined.id,
+    title: 'Combined Sadhu Sadhvi Vihar',
+    sadhuName: 'Acharya Shri Samaysagar Ji',
+    sadhuCount: 9,
+    sadhviName: 'Sadhvi Shri Kanakprabha Ji',
+    sadhviCount: 11,
     startSlot: 'afternoon',
     schedule: '2:30 PM near Hall',
   });
-  const afternoonVihar = editedAfternoon.state.vihars.find(v => v.id === created.id);
-  assert.equal(afternoonVihar.sadhuName, 'Sadhvi Shri Ratnaprabha Ji');
-  assert.equal(afternoonVihar.sadhuCount, 11);
+  const afternoonVihar = editedAfternoon.state.vihars.find(v => v.id === combined.id);
+  assert.equal(afternoonVihar.sadhuName, 'Acharya Shri Samaysagar Ji');
+  assert.equal(afternoonVihar.sadhuCount, 9);
+  assert.equal(afternoonVihar.sadhviName, 'Sadhvi Shri Kanakprabha Ji');
+  assert.equal(afternoonVihar.sadhviCount, 11);
   assert.equal(afternoonVihar.startSlot, 'afternoon');
   assert.equal(afternoonVihar.schedule, '2:30 PM near Hall');
 
-  // Verify sadhuName, sadhuCount, startSlot survive a server restart.
+  // 7. Verify sadhuName, sadhuCount, sadhviName, sadhviCount, startSlot survive a server restart.
   await stop();
   await start();
   const afterRestart = await call('state', admin.token);
-  const persisted = afterRestart.state.vihars.find(v => v.id === created.id);
-  assert.equal(persisted.sadhuName, 'Sadhvi Shri Ratnaprabha Ji');
-  assert.equal(persisted.sadhuCount, 11);
-  assert.equal(persisted.startSlot, 'afternoon');
-  assert.equal(persisted.schedule, '2:30 PM near Hall');
+  const persistedCombined = afterRestart.state.vihars.find(v => v.id === combined.id);
+  assert.equal(persistedCombined.sadhuName, 'Acharya Shri Samaysagar Ji');
+  assert.equal(persistedCombined.sadhuCount, 9);
+  assert.equal(persistedCombined.sadhviName, 'Sadhvi Shri Kanakprabha Ji');
+  assert.equal(persistedCombined.sadhviCount, 11);
+  assert.equal(persistedCombined.startSlot, 'afternoon');
+  assert.equal(persistedCombined.schedule, '2:30 PM near Hall');
+
+  const persistedSadhuOnly = afterRestart.state.vihars.find(v => v.id === sadhuOnly.id);
+  assert.equal(persistedSadhuOnly.sadhuName, 'Acharya Shri');
+  assert.equal(persistedSadhuOnly.sadhuCount, 5);
+  assert.equal(persistedSadhuOnly.sadhviName, '');
+  assert.equal(persistedSadhuOnly.sadhviCount, null);
+
+  const persistedSadhviOnly = afterRestart.state.vihars.find(v => v.id === sadhviOnly.id);
+  assert.equal(persistedSadhviOnly.sadhuName, '');
+  assert.equal(persistedSadhviOnly.sadhuCount, null);
+  assert.equal(persistedSadhviOnly.sadhviName, 'Sadhvi Shri Ratnaprabha Ji');
+  assert.equal(persistedSadhviOnly.sadhviCount, 4);
+
   const persistedLegacy = afterRestart.state.vihars.find(v => v.id === legacy.id);
   assert.equal(persistedLegacy.sadhuName, '');
   assert.equal(persistedLegacy.sadhuCount, null);
+  assert.equal(persistedLegacy.sadhviName, '');
+  assert.equal(persistedLegacy.sadhviCount, null);
   assert.equal(persistedLegacy.startSlot, '');
 });

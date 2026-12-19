@@ -8,6 +8,7 @@ import {
   filterVihars,
   formatDates,
   formatSadhuSummary,
+  formatSadhviSummary,
   formatStartSlot,
   participantCount,
   participantsFor,
@@ -388,6 +389,7 @@ export default function Console({ session }: { session: Session }) {
                 <tbody className="divide-y divide-line/50">
                   {visible.map(vihar => {
                     const sadhuSummary = formatSadhuSummary(vihar);
+                    const sadhviSummary = formatSadhviSummary(vihar);
                     const startSlot = formatStartSlot(vihar.startSlot);
                     const sevaks = participantCount(vihar, registrations);
                     return (
@@ -398,9 +400,17 @@ export default function Console({ session }: { session: Session }) {
                           {sadhuSummary && (
                             <p
                               className="mt-0.5 break-words text-[11px] font-medium text-muted sm:truncate"
-                              title={sadhuSummary}
+                              title={`Sadhu Ji: ${sadhuSummary}`}
                             >
-                              {sadhuSummary}
+                              <span className="font-semibold text-ink">Sadhu Ji:</span> {sadhuSummary}
+                            </p>
+                          )}
+                          {sadhviSummary && (
+                            <p
+                              className="mt-0.5 break-words text-[11px] font-medium text-muted sm:truncate"
+                              title={`Sadhvi Ji: ${sadhviSummary}`}
+                            >
+                              <span className="font-semibold text-ink">Sadhvi Ji:</span> {sadhviSummary}
                             </p>
                           )}
                           <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] font-medium text-faint sm:hidden">

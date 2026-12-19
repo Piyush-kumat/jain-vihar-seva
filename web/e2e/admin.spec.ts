@@ -72,6 +72,8 @@ type Vihar = {
   photoVersion?: string | null;
   sadhuName?: string | null;
   sadhuCount?: number | null;
+  sadhviName?: string | null;
+  sadhviCount?: number | null;
   startSlot?: string | null;
   schedule?: string | null;
 };
@@ -114,6 +116,8 @@ const VIHARS: Vihar[] = [
     createdBy: 'u-admin',
     sadhuName: 'Acharya Shri Mahashraman Ji',
     sadhuCount: 5,
+    sadhviName: 'Sadhvi Shri Vishrutvibha Ji',
+    sadhviCount: 3,
     startSlot: 'morning',
   },
   {
@@ -127,8 +131,8 @@ const VIHARS: Vihar[] = [
     participants: 64,
     distanceKm: 95,
     createdBy: 'u-admin',
-    sadhuName: 'Sadhvi Shri Kanakprabha Ji',
-    sadhuCount: 1,
+    sadhviName: 'Sadhvi Shri Kanakprabha Ji',
+    sadhviCount: 1,
     startSlot: 'afternoon',
   },
   {
@@ -875,25 +879,39 @@ test.describe('Admin console', () => {
     await expect(emptyPhotoDialog.locator('input[type="file"]')).toHaveCount(0);
   });
 
-  test('displays Sadhu / Sadhvi details and start slots in the console and dialog, supports searching them, and keeps mobile layout overflow-free', async ({ page }) => {
+  test('displays separate Sadhu Ji and Sadhvi Ji details and start slots in the console and dialog, supports searching them, and keeps mobile layout overflow-free', async ({ page }) => {
     await mockApi(page);
     await page.goto('/');
     await signIn(page);
 
+    await expect(page.getByRole('row')).toHaveCount(4);
+
     const sunriseRow = viharRow(page, 'Sunrise Yatra');
-    await expect(sunriseRow).toContainText('Acharya Shri Mahashraman Ji · 5 Sadhu / Sadhvis');
+    await expect(
+      sunriseRow.locator('p', { hasText: 'Sadhu Ji: Acharya Shri Mahashraman Ji · 5 Sadhus' }),
+    ).toBeVisible();
+    await expect(
+      sunriseRow.locator('p', { hasText: 'Sadhvi Ji: Sadhvi Shri Vishrutvibha Ji · 3 Sadhvis' }),
+    ).toBeVisible();
+    await expect(sunriseRow).not.toContainText('Sadhu / Sadhvi');
     await expect(sunriseRow).toContainText('Morning');
 
     const monsoonRow = viharRow(page, 'Monsoon Padyatra');
-    await expect(monsoonRow).toContainText('Sadhvi Shri Kanakprabha Ji · 1 Sadhu / Sadhvi');
+    await expect(
+      monsoonRow.locator('p', { hasText: 'Sadhvi Ji: Sadhvi Shri Kanakprabha Ji · 1 Sadhvi' }),
+    ).toBeVisible();
+    await expect(monsoonRow).not.toContainText('Sadhu Ji:');
+    await expect(monsoonRow).not.toContainText('Sadhu / Sadhvi');
     await expect(monsoonRow).toContainText('Afternoon');
 
     const winterRow = viharRow(page, 'Winter Sangh');
     await expect(winterRow).toContainText('Evening');
+    await expect(winterRow).not.toContainText('Sadhu Ji:');
+    await expect(winterRow).not.toContainText('Sadhvi Ji:');
     await expect(winterRow).not.toContainText('Sadhu / Sadhvi');
 
     const consoleOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(consoleOverflow, 'console overflows horizontally with Sadhu/slot metadata').toBeLessThanOrEqual(0);
+    expect(consoleOverflow, 'console overflows horizontally with Sadhu/Sadhvi/slot metadata').toBeLessThanOrEqual(0);
 
     const tableScroller = await page.locator('section .overflow-x-auto').evaluate(element => ({
       scrollWidth: element.scrollWidth,
@@ -905,6 +923,14 @@ test.describe('Admin console', () => {
     await search.fill('mahashraman');
     await expect(page.getByRole('row')).toHaveCount(2);
     await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
+
+    await search.fill('vishrutvibha');
+    await expect(page.getByRole('row')).toHaveCount(2);
+    await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
+
+    await search.fill('kanakprabha');
+    await expect(page.getByRole('row')).toHaveCount(2);
+    await expect(viharRow(page, 'Monsoon Padyatra')).toBeVisible();
 
     await search.fill('afternoon');
     await expect(page.getByRole('row')).toHaveCount(2);
@@ -920,19 +946,66 @@ test.describe('Admin console', () => {
     await sunriseRow.getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
     const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
     await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText('Acharya Shri Mahashraman Ji · 5 Sadhu / Sadhvis');
+    await expect(
+      dialog.locator('p', { hasText: 'Sadhu Ji: Acharya Shri Mahashraman Ji · 5 Sadhus' }),
+    ).toBeVisible();
+    await expect(
+      dialog.locator('p', { hasText: 'Sadhvi Ji: Sadhvi Shri Vishrutvibha Ji · 3 Sadhvis' }),
+    ).toBeVisible();
+    await expect(dialog).not.toContainText('Sadhu / Sadhvi');
     await expect(dialog).toContainText('Morning');
 
     const dialogOverflow = await dialog.evaluate(element => element.scrollWidth - element.clientWidth);
-    expect(dialogOverflow, 'participants dialog overflows horizontally with Sadhu/slot metadata').toBeLessThanOrEqual(0);
+    expect(dialogOverflow, 'participants dialog overflows horizontally with Sadhu/Sadhvi/slot metadata').toBeLessThanOrEqual(0);
     const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    expect(pageOverflow, 'page overflows horizontally while dialog shows Sadhu/slot metadata').toBeLessThanOrEqual(0);
+    expect(pageOverflow, 'page overflows horizontally while dialog shows Sadhu/Sadhvi/slot metadata').toBeLessThanOrEqual(0);
 
     await dialog.getByRole('tab', { name: /Group photo/i }).click();
-    await expect(dialog).toContainText('Acharya Shri Mahashraman Ji · 5 Sadhu / Sadhvis');
+    await expect(
+      dialog.locator('p', { hasText: 'Sadhu Ji: Acharya Shri Mahashraman Ji · 5 Sadhus' }),
+    ).toBeVisible();
+    await expect(
+      dialog.locator('p', { hasText: 'Sadhvi Ji: Sadhvi Shri Vishrutvibha Ji · 3 Sadhvis' }),
+    ).toBeVisible();
     await expect(dialog).toContainText('Morning');
 
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toHaveCount(0);
+
+    await monsoonRow.getByRole('button', { name: 'Manage sevaks for Monsoon Padyatra' }).click();
+    const sadhviOnlyDialog = page.getByRole('dialog', { name: 'Monsoon Padyatra' });
+    await expect(sadhviOnlyDialog).toBeVisible();
+    await expect(
+      sadhviOnlyDialog.locator('p', { hasText: 'Sadhvi Ji: Sadhvi Shri Kanakprabha Ji · 1 Sadhvi' }),
+    ).toBeVisible();
+    await expect(sadhviOnlyDialog).not.toContainText('Sadhu Ji:');
+    await sadhviOnlyDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(sadhviOnlyDialog).toHaveCount(0);
+  });
+
+  test('renders only Sadhu Ji when Sadhvi details are absent', async ({ page }) => {
+    const sadhuOnlyVihars: Vihar[] = [
+      {
+        ...VIHARS[0]!,
+        sadhuName: 'Muni Shri Praman Sagar Ji',
+        sadhuCount: 1,
+        sadhviName: null,
+        sadhviCount: null,
+      },
+    ];
+    await mockApi(page, { vihars: sadhuOnlyVihars });
+    await page.goto('/');
+    await signIn(page);
+
+    const row = viharRow(page, 'Sunrise Yatra');
+    await expect(row.locator('p', { hasText: 'Sadhu Ji: Muni Shri Praman Sagar Ji · 1 Sadhu' })).toBeVisible();
+    await expect(row).not.toContainText('Sadhvi Ji:');
+    await expect(row).not.toContainText('Sadhu / Sadhvi');
+
+    await row.getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator('p', { hasText: 'Sadhu Ji: Muni Shri Praman Sagar Ji · 1 Sadhu' })).toBeVisible();
+    await expect(dialog).not.toContainText('Sadhvi Ji:');
   });
 });

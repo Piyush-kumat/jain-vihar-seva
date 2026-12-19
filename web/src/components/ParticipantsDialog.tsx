@@ -2,7 +2,15 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import { api, ApiError } from '../api/client';
 import type { User, Vihar } from '../api/schemas';
 import { preparePhotoDataUrl } from '../lib/image';
-import { formatDates, formatSadhuSummary, formatStartSlot, routeOf, statusOf, type Participant } from '../lib/vihars';
+import {
+  formatDates,
+  formatSadhuSummary,
+  formatSadhviSummary,
+  formatStartSlot,
+  routeOf,
+  statusOf,
+  type Participant,
+} from '../lib/vihars';
 import StatusPill from './StatusPill';
 import {
   CloseIcon,
@@ -99,6 +107,7 @@ export default function ParticipantsDialog({
   const anyBusy = busy || photoBusy || preparingPhoto;
   const hasPhoto = Boolean(vihar.photoVersion);
   const sadhuSummary = formatSadhuSummary(vihar);
+  const sadhviSummary = formatSadhviSummary(vihar);
   const startSlot = formatStartSlot(vihar.startSlot);
 
   useEffect(() => {
@@ -322,8 +331,19 @@ export default function ParticipantsDialog({
             </button>
           </div>
 
-          {sadhuSummary && (
-            <p className="mt-1.5 break-words text-xs font-medium text-muted">{sadhuSummary}</p>
+          {(sadhuSummary || sadhviSummary) && (
+            <div className="mt-2 space-y-1">
+              {sadhuSummary && (
+                <p className="break-words text-xs font-medium text-muted">
+                  <span className="font-semibold text-ink">Sadhu Ji:</span> {sadhuSummary}
+                </p>
+              )}
+              {sadhviSummary && (
+                <p className="break-words text-xs font-medium text-muted">
+                  <span className="font-semibold text-ink">Sadhvi Ji:</span> {sadhviSummary}
+                </p>
+              )}
+            </div>
           )}
 
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">

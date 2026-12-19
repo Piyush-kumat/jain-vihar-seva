@@ -23,7 +23,7 @@ async function snapshot(db, sql, actor) {
       FROM users u LEFT JOIN account_passwords p ON p.user_id=u.id WHERE status='approved'`,
       actor.id,...Array(4).fill([actor.id, Number(privileged)]).flat()),
     sql(`SELECT id,title,(SELECT count(*) FROM registrations WHERE vihar_id=vihars.id) participants,sangh_id sanghId,start_city startCity,destination,start_date startDate,end_date endDate,
-      approval_status approvalStatus,distance_km distanceKm,schedule,route_note routeNote,sadhu_name sadhuName,sadhu_count sadhuCount,start_slot startSlot,created_by createdBy,
+      approval_status approvalStatus,distance_km distanceKm,schedule,route_note routeNote,sadhu_name sadhuName,sadhu_count sadhuCount,sadhvi_name sadhviName,sadhvi_count sadhviCount,start_slot startSlot,created_by createdBy,
       (SELECT uploaded_at FROM vihar_photos WHERE vihar_id=vihars.id) photoVersion
       FROM vihars WHERE approval_status='approved' AND status!='cancelled' ORDER BY start_date DESC`),
     sql(`SELECT r.vihar_id viharId,r.day_number day,r.from_city "from",r.to_city "to",r.distance_km km,r.pins
@@ -151,12 +151,12 @@ async function handle(request, envOrDb, maybeSecret) {
     id = editing ? fieldId(body.viharId) : uuid();
     if (editing) check(await sql("SELECT id FROM vihars WHERE id=? AND approval_status='approved' AND status!='cancelled'",id).first(),'Vihar not found.',404);
     const writes = editing ? [
-      sql('UPDATE vihars SET sangh_id=?,title=?,start_city=?,destination=?,start_date=?,end_date=?,distance_km=?,schedule=?,route_note=?,sadhu_name=?,sadhu_count=?,start_slot=? WHERE id=?',
-        v.sanghId,v.title,v.startCity,v.destination,v.startDate,v.endDate,v.distanceKm,v.schedule,v.routeNote,v.sadhuName,v.sadhuCount,v.startSlot,id),
+      sql('UPDATE vihars SET sangh_id=?,title=?,start_city=?,destination=?,start_date=?,end_date=?,distance_km=?,schedule=?,route_note=?,sadhu_name=?,sadhu_count=?,sadhvi_name=?,sadhvi_count=?,start_slot=? WHERE id=?',
+        v.sanghId,v.title,v.startCity,v.destination,v.startDate,v.endDate,v.distanceKm,v.schedule,v.routeNote,v.sadhuName,v.sadhuCount,v.sadhviName,v.sadhviCount,v.startSlot,id),
       sql('DELETE FROM routes WHERE vihar_id=?',id)
     ] : [
-      sql(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,approval_status,distance_km,schedule,route_note,sadhu_name,sadhu_count,start_slot,created_by)
-        VALUES(?,?,?,?,?,?,?,'approved',?,?,?,?,?,?,?)`,id,v.sanghId,v.title,v.startCity,v.destination,v.startDate,v.endDate,v.distanceKm,v.schedule,v.routeNote,v.sadhuName,v.sadhuCount,v.startSlot,actor.id),
+      sql(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,approval_status,distance_km,schedule,route_note,sadhu_name,sadhu_count,sadhvi_name,sadhvi_count,start_slot,created_by)
+        VALUES(?,?,?,?,?,?,?,'approved',?,?,?,?,?,?,?,?,?)`,id,v.sanghId,v.title,v.startCity,v.destination,v.startDate,v.endDate,v.distanceKm,v.schedule,v.routeNote,v.sadhuName,v.sadhuCount,v.sadhviName,v.sadhviCount,v.startSlot,actor.id),
       sql('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)',uuid(),id,actor.id)
     ];
     await db.batch([...writes,

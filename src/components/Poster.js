@@ -59,6 +59,8 @@ export function posterHtml(poster, options = {}) {
     title: clean(poster.title, 96),
     sadhuName: clean(poster.sadhuName, 76),
     sadhuCount: Math.max(0, Math.round(Number(poster.sadhuCount) || 0)),
+    sadhviName: clean(poster.sadhviName, 76),
+    sadhviCount: Math.max(0, Math.round(Number(poster.sadhviCount) || 0)),
     startSlotLabel: clean(poster.startSlotLabel, 24),
     route: clean(poster.route, 100),
     startCity: clean(poster.startCity, 42),
@@ -78,13 +80,23 @@ export function posterHtml(poster, options = {}) {
       brand: 'Vihar Hub',
       tagline: clean(poster.labels?.tagline || 'Jain Vihar Seva', 36),
       statusBadge: clean(poster.labels?.statusBadge || '', 36),
-      sadhuLabel: clean(poster.labels?.sadhuLabel || 'Sadhu / Sadhvi Ji', 28),
+      sadhuLabel: clean(poster.labels?.sadhuLabel || 'Sadhu Ji', 28),
       sadhuCountBadge: clean(
         poster.labels?.sadhuCountBadge
           || (Number(poster.sadhuCount) > 0
             ? (Math.round(Number(poster.sadhuCount)) === 1
-              ? '1 Sadhu / Sadhvi'
-              : Math.round(Number(poster.sadhuCount)) + ' Sadhu / Sadhvis')
+              ? '1 Sadhu'
+              : Math.round(Number(poster.sadhuCount)) + ' Sadhus')
+            : ''),
+        32,
+      ),
+      sadhviLabel: clean(poster.labels?.sadhviLabel || 'Sadhvi Ji', 28),
+      sadhviCountBadge: clean(
+        poster.labels?.sadhviCountBadge
+          || (Number(poster.sadhviCount) > 0
+            ? (Math.round(Number(poster.sadhviCount)) === 1
+              ? '1 Sadhvi'
+              : Math.round(Number(poster.sadhviCount)) + ' Sadhvis')
             : ''),
         32,
       ),
@@ -754,6 +766,8 @@ function drawMetaStrip(startX,yCenter,maxW,color,iconColor){
 function render(photoImg){
   const hasPhoto=!!photoImg;
   const hasSadhu=!!(D.sadhuName||D.sadhuCount>0);
+  const hasSadhvi=!!(D.sadhviName||D.sadhviCount>0);
+  const hasSaintStrip=hasSadhu||hasSadhvi;
 
   // 1. Background parchment / obsidian gradient
   const bg=x.createLinearGradient(0,0,0,H);
@@ -780,7 +794,7 @@ function render(photoImg){
     drawBrandTopBar(framed?70:62,false);
 
     // Framed editorial group photo hero card
-    const px=PAD,py=framed?118:112,pw=INNER,ph=hasSadhu?(framed?362:370):(framed?386:394),pr=26;
+    const px=PAD,py=framed?118:112,pw=INNER,ph=hasSaintStrip?(framed?362:370):(framed?386:394),pr=26;
     x.save();
     x.shadowColor=T.dark?'rgba(0,0,0,0.52)':'rgba(84,36,8,0.22)';
     x.shadowBlur=32;x.shadowOffsetY=14;
@@ -959,14 +973,14 @@ function render(photoImg){
     drawCornerFiligree(W-26,H-40,34,-1,-1,flColor,flAlpha);
   }
 
-  // 2b. Sadhu / Sadhvi Honor Strip Card
-  if(hasSadhu){
-    const sadhuH=74;
-    drawCard(PAD,cursorY,INNER,sadhuH,20,T.cardBg,T.cardStroke,1.5,true);
-    const midY=cursorY+sadhuH/2;
+  // 2b. Sadhu Ji & Sadhvi Ji Honor Section (strictly separate cards)
+  function drawFullSaintCard(label,name,count,countBadge){
+    const cardH=74;
+    drawCard(PAD,cursorY,INNER,cardH,20,T.cardBg,T.cardStroke,1.5,true);
+    const midY=cursorY+cardH/2;
 
     // Subtle gold/saffron left accent bar
-    rrect(PAD+12,cursorY+12,6,sadhuH-24,3);
+    rrect(PAD+12,cursorY+12,6,cardH-24,3);
     x.fillStyle=D.theme==='royal'?T.gold:T.accent;
     x.fill();
 
@@ -981,13 +995,13 @@ function render(photoImg){
     drawLotus(medCx,midY,25,D.theme==='royal'?'#f7cf6c':T.accent,1.8);
     x.restore();
 
-    // High-contrast right count pill badge when Sadhu / Sadhvi name & count are both present
-    const showPill=D.sadhuCount>0&&!!D.sadhuName&&!!D.labels.sadhuCountBadge;
+    // High-contrast right count pill badge when name & count are both present
+    const showPill=count>0&&!!name&&!!countBadge;
     let pillReserved=0;
     if(showPill){
       x.save();
       x.font='700 18px '+UI;
-      const pillText=truncateText(D.labels.sadhuCountBadge,240);
+      const pillText=truncateText(countBadge,240);
       const tw=x.measureText(pillText).width;
       const pillW=tw+36;
       const pillH=38;
@@ -1006,22 +1020,102 @@ function render(photoImg){
       pillReserved=pillW+20;
     }
 
-    // Tracked eyebrow + main Sadhu / Sadhvi name (or count badge if name is absent)
+    // Tracked eyebrow + main name (or count badge if name is absent)
     const textX=PAD+88;
     const textMaxW=Math.max(120,INNER-88-24-pillReserved);
-    const mainLine=D.sadhuName||D.labels.sadhuCountBadge;
+    const mainLine=name||countBadge;
     x.save();
     x.textBaseline='alphabetic';
     x.textAlign='left';
     x.font='700 13px '+UI;
     x.fillStyle=T.faint;
-    drawTracked(D.labels.sadhuLabel.toUpperCase(),textX,cursorY+25,1.8,'left');
+    drawTracked(label.toUpperCase(),textX,cursorY+25,1.8,'left');
     x.font='700 26px '+DISPLAY;
     x.fillStyle=T.ink;
     x.fillText(truncateText(mainLine,textMaxW),textX,cursorY+56);
     x.restore();
 
-    cursorY+=sadhuH+16;
+    cursorY+=cardH+16;
+  }
+
+  function drawHalfSaintCard(bx,colW,cardH,label,name,count,countBadge){
+    drawCard(bx,cursorY,colW,cardH,20,T.cardBg,T.cardStroke,1.5,true);
+    const midY=cursorY+cardH/2;
+
+    // Saffron/gold left accent bar
+    rrect(bx+10,cursorY+12,5,cardH-24,2.5);
+    x.fillStyle=D.theme==='royal'?T.gold:T.accent;
+    x.fill();
+
+    // Circular lotus medallion
+    const medCx=bx+45;
+    x.save();
+    x.beginPath();x.arc(medCx,midY,20,0,Math.PI*2);
+    x.fillStyle=D.theme==='royal'?'rgba(245,197,85,0.14)':T.goldSoft;
+    x.fill();
+    x.strokeStyle=D.theme==='royal'?'rgba(245,197,85,0.42)':'#e8be66';
+    x.lineWidth=1.4;x.stroke();
+    drawLotus(medCx,midY,22,D.theme==='royal'?'#f7cf6c':T.accent,1.8);
+    x.restore();
+
+    const contentX=bx+76;
+    const contentW=colW-76-18;
+    const topMidY=cursorY+25;
+
+    // Top-right count pill badge when name & count are both present
+    const showPill=count>0&&!!name&&!!countBadge;
+    let pillReserved=0;
+    if(showPill){
+      x.save();
+      x.font='700 14px '+UI;
+      const pillText=truncateText(countBadge,175);
+      const pillW=x.measureText(pillText).width+24;
+      const pillH=26;
+      const pillX=bx+colW-18-pillW;
+      const pillY=topMidY-pillH/2;
+      rrect(pillX,pillY,pillW,pillH,pillH/2);
+      x.fillStyle=D.theme==='royal'?'rgba(245,197,85,0.16)':T.goldSoft;
+      x.fill();
+      x.strokeStyle=T.gold;
+      x.lineWidth=1.3;x.stroke();
+      x.fillStyle=D.theme==='royal'?'#f8d47c':T.accent;
+      x.textBaseline='middle';
+      x.textAlign='center';
+      x.fillText(pillText,pillX+pillW/2,topMidY+1);
+      x.restore();
+      pillReserved=pillW+10;
+    }
+
+    // Top-left eyebrow + bottom bold name
+    const mainLine=name||countBadge;
+    x.save();
+    x.font='700 13px '+UI;
+    x.fillStyle=T.faint;
+    x.textBaseline='middle';
+    x.textAlign='left';
+    const eyebrowMaxW=Math.max(60,contentW-pillReserved);
+    const eyebrowRaw=label.toUpperCase();
+    const eyebrowText=measureTracked(eyebrowRaw,1.6)<=eyebrowMaxW?eyebrowRaw:truncateText(eyebrowRaw,eyebrowMaxW);
+    drawTracked(eyebrowText,contentX,topMidY,measureTracked(eyebrowText,1.6)<=eyebrowMaxW?1.6:0,'left');
+
+    x.font='700 23px '+DISPLAY;
+    x.fillStyle=T.ink;
+    x.textBaseline='alphabetic';
+    x.fillText(truncateText(mainLine,contentW),contentX,cursorY+66);
+    x.restore();
+  }
+
+  if(hasSadhu&&hasSadhvi){
+    const gap=16;
+    const colW=(INNER-gap)/2;
+    const cardH=86;
+    drawHalfSaintCard(PAD,colW,cardH,D.labels.sadhuLabel,D.sadhuName,D.sadhuCount,D.labels.sadhuCountBadge);
+    drawHalfSaintCard(PAD+colW+gap,colW,cardH,D.labels.sadhviLabel,D.sadhviName,D.sadhviCount,D.labels.sadhviCountBadge);
+    cursorY+=cardH+16;
+  }else if(hasSadhu){
+    drawFullSaintCard(D.labels.sadhuLabel,D.sadhuName,D.sadhuCount,D.labels.sadhuCountBadge);
+  }else if(hasSadhvi){
+    drawFullSaintCard(D.labels.sadhviLabel,D.sadhviName,D.sadhviCount,D.labels.sadhviCountBadge);
   }
 
   // 3. Visual Journey Route Showcase Card
@@ -1346,7 +1440,7 @@ function render(photoImg){
   const usableRollH=rollBottom-rollPadY-ry;
   const hasAbsent=D.absentNames.length>0;
   const celebrateFull=D.absentNames.length===0&&D.presentNames.length>0&&D.absent===0;
-  const roomy=D.presentNames.length>0&&D.presentNames.length<=12&&!hasPhoto&&!hasSadhu;
+  const roomy=D.presentNames.length>0&&D.presentNames.length<=12&&!hasPhoto&&!hasSaintStrip;
 
   const presentCfg={
     h:roomy?46:42,gapX:roomy?12:10,gapY:roomy?13:10,padL:roomy?46:43,padR:roomy?20:18,maxChipTextW:250,avatar:true,

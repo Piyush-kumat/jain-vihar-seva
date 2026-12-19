@@ -53,10 +53,12 @@ test('withdraw and participant removal server errors translate cleanly into Hind
   }
 });
 
-test('sadhu and start-slot server errors translate cleanly into Hindi and Marathi', () => {
+test('sadhu, sadhvi and start-slot server errors translate cleanly into Hindi and Marathi', () => {
   const cases = [
-    ['Check the Sadhu / Sadhvi name.', 'val_sadhu_name'],
-    ['Enter the number of Sadhu / Sadhvi Ji (1–500).', 'val_sadhu_count'],
+    ['Check the Sadhu name.', 'val_sadhu_name'],
+    ['Enter the number of Sadhus (1–500).', 'val_sadhu_count'],
+    ['Check the Sadhvi name.', 'val_sadhvi_name'],
+    ['Enter the number of Sadhvis (1–500).', 'val_sadhvi_count'],
     ['Choose Morning, Afternoon or Evening for Vihar start time.', 'val_start_slot'],
   ];
   for (const locale of ['hi', 'mr']) {
@@ -66,11 +68,28 @@ test('sadhu and start-slot server errors translate cleanly into Hindi and Marath
   }
 });
 
-test('sadhu_count_value pluralises cleanly across locales', () => {
-  assert.equal(translatePlural('en', 'sadhu_count_value', 1), '1 Sadhu / Sadhvi');
-  assert.equal(translatePlural('en', 'sadhu_count_value', 5), '5 Sadhu / Sadhvis');
-  assert.equal(translatePlural('hi', 'sadhu_count_value', 1), '1 साधु / साध्वीजी');
-  assert.equal(translatePlural('hi', 'sadhu_count_value', 5), '5 साधु / साध्वीजी');
-  assert.equal(translatePlural('mr', 'sadhu_count_value', 1), '1 साधू / साध्वीजी');
-  assert.equal(translatePlural('mr', 'sadhu_count_value', 5), '5 साधू / साध्वीजी');
+test('sadhu_count_value and sadhvi_count_value pluralise cleanly across locales', () => {
+  assert.equal(translatePlural('en', 'sadhu_count_value', 1), '1 Sadhu');
+  assert.equal(translatePlural('en', 'sadhu_count_value', 5), '5 Sadhus');
+  assert.equal(translatePlural('hi', 'sadhu_count_value', 1), '1 साधु');
+  assert.equal(translatePlural('hi', 'sadhu_count_value', 5), '5 साधु');
+  assert.equal(translatePlural('mr', 'sadhu_count_value', 1), '1 साधू');
+  assert.equal(translatePlural('mr', 'sadhu_count_value', 5), '5 साधू');
+
+  assert.equal(translatePlural('en', 'sadhvi_count_value', 1), '1 Sadhvi');
+  assert.equal(translatePlural('en', 'sadhvi_count_value', 5), '5 Sadhvis');
+  assert.equal(translatePlural('hi', 'sadhvi_count_value', 1), '1 साध्वी');
+  assert.equal(translatePlural('hi', 'sadhvi_count_value', 5), '5 साध्वी');
+  assert.equal(translatePlural('mr', 'sadhvi_count_value', 1), '1 साध्वी');
+  assert.equal(translatePlural('mr', 'sadhvi_count_value', 5), '5 साध्वी');
+});
+
+test('sadhu and sadhvi strings remain strictly separated', () => {
+  for (const [locale, entries] of Object.entries(STRINGS)) {
+    for (const [key, text] of Object.entries(entries)) {
+      if (/(?:sadhu|sadhvi)/i.test(key) && key !== 'val_sadhu_or_sadhvi') {
+        assert.equal(text.includes('/'), false, `${locale}.${key} should not merge Sadhu and Sadhvi: ${text}`);
+      }
+    }
+  }
 });

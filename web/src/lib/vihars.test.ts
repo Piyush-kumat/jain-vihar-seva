@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { Attendance, Registration, User, Vihar } from '../api/schemas';
+import { viharSchema, type Attendance, type Registration, type User, type Vihar } from '../api/schemas';
 import {
   canManageParticipants,
   filterVihars,
   formatDates,
   formatSadhuSummary,
+  formatSadhviSummary,
   formatStartSlot,
   participantCount,
   participantsFor,
@@ -80,25 +81,81 @@ describe('formatStartSlot', () => {
   });
 });
 
+describe('viharSchema', () => {
+  it('accepts separate Sadhu and Sadhvi fields alongside nullish values', () => {
+    const parsed = viharSchema.parse({
+      id: 'v1',
+      title: 'Shrirampur Yatra',
+      startDate: '2026-12-20',
+      endDate: '2026-12-22',
+      sadhuName: 'Acharya Shri Mahashraman Ji',
+      sadhuCount: 5,
+      sadhviName: 'Sadhvi Shri Kanakprabha Ji',
+      sadhviCount: 3,
+    });
+    expect(parsed.sadhuName).toBe('Acharya Shri Mahashraman Ji');
+    expect(parsed.sadhuCount).toBe(5);
+    expect(parsed.sadhviName).toBe('Sadhvi Shri Kanakprabha Ji');
+    expect(parsed.sadhviCount).toBe(3);
+
+    const parsedNullish = viharSchema.parse({
+      id: 'v2',
+      title: 'Empty Monastic Yatra',
+      startDate: '2026-12-20',
+      endDate: '2026-12-22',
+      sadhuName: null,
+      sadhuCount: null,
+      sadhviName: null,
+      sadhviCount: null,
+    });
+    expect(parsedNullish.sadhviName).toBeNull();
+    expect(parsedNullish.sadhviCount).toBeNull();
+  });
+});
+
 describe('formatSadhuSummary', () => {
-  it('formats singular and plural counts alongside the Sadhu / Sadhvi name', () => {
+  it('formats singular and plural Sadhu counts alongside the Sadhu name', () => {
     expect(
       formatSadhuSummary({ sadhuName: 'Acharya Shri Mahashraman Ji', sadhuCount: 1 }),
-    ).toBe('Acharya Shri Mahashraman Ji · 1 Sadhu / Sadhvi');
+    ).toBe('Acharya Shri Mahashraman Ji · 1 Sadhu');
     expect(
       formatSadhuSummary({ sadhuName: '  Acharya Shri Mahashraman Ji  ', sadhuCount: 5 }),
-    ).toBe('Acharya Shri Mahashraman Ji · 5 Sadhu / Sadhvis');
+    ).toBe('Acharya Shri Mahashraman Ji · 5 Sadhus');
   });
 
   it('handles name-only, count-only, and empty values cleanly', () => {
     expect(formatSadhuSummary({ sadhuName: 'Muni Shri Praman Sagar Ji', sadhuCount: null })).toBe(
       'Muni Shri Praman Sagar Ji',
     );
-    expect(formatSadhuSummary({ sadhuName: '', sadhuCount: 1 })).toBe('1 Sadhu / Sadhvi');
-    expect(formatSadhuSummary({ sadhuName: null, sadhuCount: 3 })).toBe('3 Sadhu / Sadhvis');
+    expect(formatSadhuSummary({ sadhuName: '', sadhuCount: 1 })).toBe('1 Sadhu');
+    expect(formatSadhuSummary({ sadhuName: null, sadhuCount: 3 })).toBe('3 Sadhus');
     expect(formatSadhuSummary({ sadhuName: '', sadhuCount: null })).toBeNull();
     expect(formatSadhuSummary({ sadhuName: '   ', sadhuCount: undefined })).toBeNull();
     expect(formatSadhuSummary({ sadhuName: undefined, sadhuCount: 0 })).toBeNull();
+    expect(formatSadhuSummary({ sadhuName: null, sadhuCount: -1 })).toBeNull();
+  });
+});
+
+describe('formatSadhviSummary', () => {
+  it('formats singular and plural Sadhvi counts alongside the Sadhvi name', () => {
+    expect(
+      formatSadhviSummary({ sadhviName: 'Sadhvi Shri Kanakprabha Ji', sadhviCount: 1 }),
+    ).toBe('Sadhvi Shri Kanakprabha Ji · 1 Sadhvi');
+    expect(
+      formatSadhviSummary({ sadhviName: '  Sadhvi Shri Vishrutvibha Ji  ', sadhviCount: 4 }),
+    ).toBe('Sadhvi Shri Vishrutvibha Ji · 4 Sadhvis');
+  });
+
+  it('handles name-only, count-only, and empty values cleanly', () => {
+    expect(formatSadhviSummary({ sadhviName: 'Sadhvi Shri Kanakprabha Ji', sadhviCount: null })).toBe(
+      'Sadhvi Shri Kanakprabha Ji',
+    );
+    expect(formatSadhviSummary({ sadhviName: '', sadhviCount: 1 })).toBe('1 Sadhvi');
+    expect(formatSadhviSummary({ sadhviName: null, sadhviCount: 2 })).toBe('2 Sadhvis');
+    expect(formatSadhviSummary({ sadhviName: '', sadhviCount: null })).toBeNull();
+    expect(formatSadhviSummary({ sadhviName: '   ', sadhviCount: undefined })).toBeNull();
+    expect(formatSadhviSummary({ sadhviName: undefined, sadhviCount: 0 })).toBeNull();
+    expect(formatSadhviSummary({ sadhviName: null, sadhviCount: -2 })).toBeNull();
   });
 });
 
@@ -110,6 +167,7 @@ describe('filterVihars', () => {
       destination: 'Kolhapur',
       status: 'active',
       sadhuName: 'Acharya Shri Mahashraman Ji',
+      sadhviName: 'Sadhvi Shri Vishrutvibha Ji',
       startSlot: 'morning',
     }),
     vihar({
@@ -118,7 +176,7 @@ describe('filterVihars', () => {
       startCity: 'Pune',
       destination: 'Nashik',
       status: 'planned',
-      sadhuName: 'Sadhvi Shri Kanakprabha Ji',
+      sadhviName: 'Sadhvi Shri Kanakprabha Ji',
       startSlot: 'afternoon',
     }),
     vihar({
@@ -127,6 +185,7 @@ describe('filterVihars', () => {
       destination: 'Mumbai',
       status: 'completed',
       sadhuName: '',
+      sadhviName: '',
       startSlot: 'evening',
     }),
   ];
@@ -136,8 +195,9 @@ describe('filterVihars', () => {
     expect(filterVihars(vihars, { query: '  YATRA ', status: 'all' }).map(item => item.id)).toEqual(['v1', 'v2', 'v3']);
   });
 
-  it('matches sadhuName and formatted startSlot, case-insensitively', () => {
+  it('matches sadhuName, sadhviName, and formatted startSlot, case-insensitively', () => {
     expect(filterVihars(vihars, { query: 'mahashraman', status: 'all' }).map(item => item.id)).toEqual(['v1']);
+    expect(filterVihars(vihars, { query: 'vishrutvibha', status: 'all' }).map(item => item.id)).toEqual(['v1']);
     expect(filterVihars(vihars, { query: '  KANAKPRABHA ', status: 'all' }).map(item => item.id)).toEqual(['v2']);
     expect(filterVihars(vihars, { query: 'morning', status: 'all' }).map(item => item.id)).toEqual(['v1']);
     expect(filterVihars(vihars, { query: 'EVENING', status: 'all' }).map(item => item.id)).toEqual(['v3']);

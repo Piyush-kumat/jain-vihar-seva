@@ -41,6 +41,103 @@ function ReviewRow({ icon, label, value }) {
   );
 }
 
+function SaintSectionCard({
+  icon,
+  title,
+  nameLabel,
+  namePlaceholder,
+  nameValue,
+  onNameChange,
+  saints,
+  quickPickHint,
+  onQuickPick,
+  countLabel,
+  countValue,
+  onCountChange,
+  onStepCount,
+  decreaseLabel,
+  increaseLabel,
+  decDisabled,
+  incDisabled,
+}) {
+  return (
+    <View style={s.saintPanel}>
+      <View style={s.saintPanelHead}>
+        <View style={s.saintPanelIcon} accessible={false}>
+          <Ionicons name={icon} size={20} color={COLORS.primaryDeep} />
+        </View>
+        <Text style={s.saintPanelTitle} accessibilityRole="header">{title}</Text>
+      </View>
+      <Field
+        label={nameLabel}
+        placeholder={namePlaceholder}
+        maxLength={150}
+        value={nameValue}
+        onChangeText={onNameChange}
+      />
+      {saints.length > 0 && (
+        <View style={s.quickPickWrap}>
+          <Text style={s.quickPickHint}>{quickPickHint}</Text>
+          <View style={s.quickPickRow}>
+            {saints.map(st => {
+              const picked = nameValue.trim() === String(st.name).trim();
+              return (
+                <Pressable
+                  key={st.id || st.name}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: picked }}
+                  accessibilityLabel={st.name}
+                  onPress={() => onQuickPick(st.name)}
+                  style={({ pressed }) => [s.quickChip, picked && s.quickChipActive, pressed && s.pressed]}
+                >
+                  <Text style={[s.quickChipText, picked && s.quickChipTextActive]}>{st.name}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      )}
+      <View style={s.stepperWrap}>
+        <Text style={s.dateLabel}>{countLabel}</Text>
+        <View style={s.stepperRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={decreaseLabel}
+            accessibilityState={{ disabled: decDisabled }}
+            disabled={decDisabled}
+            onPress={() => onStepCount(-1)}
+            style={({ pressed }) => [s.stepperBtn, decDisabled && s.stepperBtnDisabled, pressed && !decDisabled && s.pressed]}
+          >
+            <Ionicons accessible={false} name="remove" size={24} color={decDisabled ? COLORS.muted : COLORS.primaryDeep} />
+          </Pressable>
+          <TextInput
+            value={countValue}
+            onChangeText={onCountChange}
+            keyboardType="number-pad"
+            maxLength={3}
+            textAlign="center"
+            allowFontScaling
+            placeholder="0"
+            placeholderTextColor="#6b6b6b"
+            accessibilityLabel={countLabel}
+            style={s.stepperInput}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={increaseLabel}
+            accessibilityState={{ disabled: incDisabled }}
+            disabled={incDisabled}
+            onPress={() => onStepCount(1)}
+            style={({ pressed }) => [s.stepperBtn, incDisabled && s.stepperBtnDisabled, pressed && !incDisabled && s.pressed]}
+          >
+            <Ionicons accessible={false} name="add" size={24} color={incDisabled ? COLORS.muted : COLORS.primaryDeep} />
+          </Pressable>
+        </View>
+      </View>
+    </View>
+  );
+}
+
 export function MemberScreen({ userId, goBack, navigate }) {
   const { state, userById, t, language } = useApp();
   const member = userById(userId);
@@ -271,10 +368,15 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const { state, createVihar, editVihar, t, tp, language } = useApp();
   const sanghs = state?.sanghs || [];
   const approvedSaints = (state?.saints || []).filter(st => (!st.status || st.status === 'approved') && String(st.name || '').trim());
+  const isSadhviProfile = st => /sadhvi|साध्वी/i.test(String(st.name || ''));
+  const approvedSadhuSaints = approvedSaints.filter(st => !isSadhviProfile(st));
+  const approvedSadhviSaints = approvedSaints.filter(st => isSadhviProfile(st));
   const [form, setForm] = useState(initial ? {
     title: initial.title,
     sadhuName: initial.sadhuName || '',
     sadhuCount: initial.sadhuCount != null ? String(initial.sadhuCount) : '',
+    sadhviName: initial.sadhviName || '',
+    sadhviCount: initial.sadhviCount != null ? String(initial.sadhviCount) : '',
     startCity: initial.startCity,
     startDate: initial.startDate,
     endDate: initial.endDate,
@@ -285,7 +387,9 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   } : {
     title: '',
     sadhuName: '',
-    sadhuCount: '1',
+    sadhuCount: '',
+    sadhviName: '',
+    sadhviCount: '',
     startCity: '',
     startDate: todayISO(),
     endDate: todayISO(),
@@ -511,21 +615,44 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     value: form[name],
     onChangeText: value => { setForm(f => ({ ...f, [name]: value })); if (errors.length) setErrors([]); },
   });
-  const countDigits = String(form.sadhuCount ?? '').trim();
-  const parsedCount = /^\d+$/.test(countDigits) ? Number(countDigits) : null;
-  const decDisabled = parsedCount == null || parsedCount <= 1;
-  const incDisabled = parsedCount != null && parsedCount >= 500;
-  const onSadhuCountChange = text => {
-    const digits = String(text || '').replace(/[^0-9]/g, '').slice(0, 3);
-    setForm(f => ({ ...f, sadhuCount: digits }));
+  const parseCount = raw => {
+    const digits = String(raw ?? '').trim();
+    return /^\d+$/.test(digits) ? Number(digits) : null;
+  };
+  const parsedSadhuCount = parseCount(form.sadhuCount);
+  const sadhuDecDisabled = parsedSadhuCount == null || parsedSadhuCount <= 0;
+  const sadhuIncDisabled = parsedSadhuCount != null && parsedSadhuCount >= 500;
+  const parsedSadhviCount = parseCount(form.sadhviCount);
+  const sadhviDecDisabled = parsedSadhviCount == null || parsedSadhviCount <= 0;
+  const sadhviIncDisabled = parsedSadhviCount != null && parsedSadhviCount >= 500;
+
+  const onSaintNameChange = (nameKey, countKey) => value => {
+    setForm(f => ({
+      ...f,
+      [nameKey]: value,
+      [countKey]: value.trim() && !String(f[countKey] ?? '').trim() ? '1' : f[countKey],
+    }));
     if (errors.length) setErrors([]);
   };
-  const stepSadhuCount = delta => {
+  const onSaintQuickPick = (nameKey, countKey) => name => {
+    setForm(f => ({
+      ...f,
+      [nameKey]: name,
+      [countKey]: !String(f[countKey] ?? '').trim() ? '1' : f[countKey],
+    }));
+    if (errors.length) setErrors([]);
+  };
+  const onSaintCountChange = countKey => text => {
+    const digits = String(text || '').replace(/[^0-9]/g, '').slice(0, 3);
+    setForm(f => ({ ...f, [countKey]: digits }));
+    if (errors.length) setErrors([]);
+  };
+  const stepSaintCount = (countKey, delta) => {
     setForm(f => {
-      const raw = String(f.sadhuCount ?? '').trim();
-      const cur = /^\d+$/.test(raw) ? Number(raw) : (delta > 0 ? 0 : 2);
-      const next = Math.max(1, Math.min(500, cur + delta));
-      return { ...f, sadhuCount: String(next) };
+      const raw = String(f[countKey] ?? '').trim();
+      const cur = /^\d+$/.test(raw) ? Number(raw) : 0;
+      const next = Math.min(500, cur + delta);
+      return { ...f, [countKey]: next <= 0 ? '' : String(next) };
     });
     if (errors.length) setErrors([]);
   };
@@ -534,13 +661,32 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     const errs = [];
     if (!form.title.trim() || form.title.length > 150) errs.push(t('val_vihar_name'));
     const trimmedSadhuName = form.sadhuName.trim();
-    if (!initial ? (!trimmedSadhuName || form.sadhuName.length > 150) : form.sadhuName.length > 150) {
-      errs.push(t('val_sadhu_name'));
+    const rawSadhuCount = String(form.sadhuCount ?? '').trim();
+    const trimmedSadhviName = form.sadhviName.trim();
+    const rawSadhviCount = String(form.sadhviCount ?? '').trim();
+    const sadhuStarted = Boolean(trimmedSadhuName || rawSadhuCount);
+    const sadhviStarted = Boolean(trimmedSadhviName || rawSadhviCount);
+
+    if (!initial && !sadhuStarted && !sadhviStarted) {
+      errs.push(t('val_sadhu_or_sadhvi'));
     }
-    const rawCount = String(form.sadhuCount ?? '').trim();
-    const countOk = /^\d+$/.test(rawCount) && Number(rawCount) >= 1 && Number(rawCount) <= 500;
-    if (!initial ? !countOk : (rawCount !== '' && !countOk)) {
-      errs.push(t('val_sadhu_count'));
+    if (sadhuStarted || form.sadhuName.length > 150) {
+      if (form.sadhuName.length > 150 || (!initial && !trimmedSadhuName)) {
+        errs.push(t('val_sadhu_name'));
+      }
+      const sadhuCountOk = /^\d+$/.test(rawSadhuCount) && Number(rawSadhuCount) >= 1 && Number(rawSadhuCount) <= 500;
+      if (!sadhuCountOk) {
+        errs.push(t('val_sadhu_count'));
+      }
+    }
+    if (sadhviStarted || form.sadhviName.length > 150) {
+      if (form.sadhviName.length > 150 || (!initial && !trimmedSadhviName)) {
+        errs.push(t('val_sadhvi_name'));
+      }
+      const sadhviCountOk = /^\d+$/.test(rawSadhviCount) && Number(rawSadhviCount) >= 1 && Number(rawSadhviCount) <= 500;
+      if (!sadhviCountOk) {
+        errs.push(t('val_sadhvi_count'));
+      }
     }
     if (!sanghs.some(sg => sg.id === form.sanghId)) errs.push(t('val_sangh'));
     if (through === 1) return errs;
@@ -581,11 +727,14 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     if (errs.length) { setErrors(errs); return; }
     setErrors([]);
     setBusy(true);
-    const rawCount = String(form.sadhuCount ?? '').trim();
+    const rawSadhuCount = String(form.sadhuCount ?? '').trim();
+    const rawSadhviCount = String(form.sadhviCount ?? '').trim();
     const data = {
       ...form,
       sadhuName: form.sadhuName.trim(),
-      sadhuCount: rawCount ? Number(rawCount) : null,
+      sadhuCount: rawSadhuCount ? Number(rawSadhuCount) : null,
+      sadhviName: form.sadhviName.trim(),
+      sadhviCount: rawSadhviCount ? Number(rawSadhviCount) : null,
       startSlot: form.startSlot,
       schedule: form.schedule.trim(),
       routeSegments: route.map(({ to, km }, i) => ({
@@ -610,10 +759,16 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const destination = [...route].reverse().find(r => String(r.to || '').trim())?.to.trim() || startLabel;
   const routeSummary = tp('route_summary', route.length, { start: startLabel || '—', dest: destination || '—', km: totalKm });
   const reviewSadhuName = form.sadhuName.trim();
-  const reviewSadhuCount = parsedCount != null && parsedCount >= 1 && parsedCount <= 500 ? parsedCount : 0;
+  const reviewSadhuCount = parsedSadhuCount != null && parsedSadhuCount >= 1 && parsedSadhuCount <= 500 ? parsedSadhuCount : 0;
   const reviewSadhuSummary = [
     reviewSadhuName,
     reviewSadhuCount ? tp('sadhu_count_value', reviewSadhuCount) : '',
+  ].filter(Boolean).join(' · ');
+  const reviewSadhviName = form.sadhviName.trim();
+  const reviewSadhviCount = parsedSadhviCount != null && parsedSadhviCount >= 1 && parsedSadhviCount <= 500 ? parsedSadhviCount : 0;
+  const reviewSadhviSummary = [
+    reviewSadhviName,
+    reviewSadhviCount ? tp('sadhvi_count_value', reviewSadhviCount) : '',
   ].filter(Boolean).join(' · ');
   const reviewSlot = START_SLOT_MAP[form.startSlot] || null;
   const reviewAssembly = [
@@ -628,69 +783,44 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       </View>
       {step === 1 && (<Section step="1" title={t('step_vihar_details')}>
         <Field label={t('vihar_name_label')} maxLength={150} {...field('title')} />
-        <Field label={t('sadhu_name_label')} placeholder={t('sadhu_name_placeholder')} maxLength={150} {...field('sadhuName')} />
-        {approvedSaints.length > 0 && (
-          <View style={s.quickPickWrap}>
-            <Text style={s.quickPickHint}>{t('sadhu_quick_pick_hint')}</Text>
-            <View style={s.quickPickRow}>
-              {approvedSaints.map(st => {
-                const picked = form.sadhuName.trim() === String(st.name).trim();
-                return (
-                  <Pressable
-                    key={st.id || st.name}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: picked }}
-                    accessibilityLabel={st.name}
-                    onPress={() => {
-                      setForm(f => ({ ...f, sadhuName: st.name }));
-                      if (errors.length) setErrors([]);
-                    }}
-                    style={({ pressed }) => [s.quickChip, picked && s.quickChipActive, pressed && s.pressed]}
-                  >
-                    <Text style={[s.quickChipText, picked && s.quickChipTextActive]}>{st.name}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          </View>
-        )}
-        <View style={s.stepperWrap}>
-          <Text style={s.dateLabel}>{t('sadhu_count_label')}</Text>
-          <View style={s.stepperRow}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('decrease_sadhu_count')}
-              accessibilityState={{ disabled: decDisabled }}
-              disabled={decDisabled}
-              onPress={() => stepSadhuCount(-1)}
-              style={({ pressed }) => [s.stepperBtn, decDisabled && s.stepperBtnDisabled, pressed && !decDisabled && s.pressed]}
-            >
-              <Ionicons accessible={false} name="remove" size={24} color={decDisabled ? COLORS.muted : COLORS.primaryDeep} />
-            </Pressable>
-            <TextInput
-              value={form.sadhuCount}
-              onChangeText={onSadhuCountChange}
-              keyboardType="number-pad"
-              maxLength={3}
-              textAlign="center"
-              allowFontScaling
-              placeholder="1"
-              placeholderTextColor="#6b6b6b"
-              accessibilityLabel={t('sadhu_count_label')}
-              style={s.stepperInput}
-            />
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('increase_sadhu_count')}
-              accessibilityState={{ disabled: incDisabled }}
-              disabled={incDisabled}
-              onPress={() => stepSadhuCount(1)}
-              style={({ pressed }) => [s.stepperBtn, incDisabled && s.stepperBtnDisabled, pressed && !incDisabled && s.pressed]}
-            >
-              <Ionicons accessible={false} name="add" size={24} color={incDisabled ? COLORS.muted : COLORS.primaryDeep} />
-            </Pressable>
-          </View>
-        </View>
+        <SaintSectionCard
+          icon="person-outline"
+          title={t('sadhu_section_title')}
+          nameLabel={t('sadhu_name_label')}
+          namePlaceholder={t('sadhu_name_placeholder')}
+          nameValue={form.sadhuName}
+          onNameChange={onSaintNameChange('sadhuName', 'sadhuCount')}
+          saints={approvedSadhuSaints}
+          quickPickHint={t('sadhu_quick_pick_hint')}
+          onQuickPick={onSaintQuickPick('sadhuName', 'sadhuCount')}
+          countLabel={t('sadhu_count_label')}
+          countValue={form.sadhuCount}
+          onCountChange={onSaintCountChange('sadhuCount')}
+          onStepCount={delta => stepSaintCount('sadhuCount', delta)}
+          decreaseLabel={t('decrease_sadhu_count')}
+          increaseLabel={t('increase_sadhu_count')}
+          decDisabled={sadhuDecDisabled}
+          incDisabled={sadhuIncDisabled}
+        />
+        <SaintSectionCard
+          icon="flower-outline"
+          title={t('sadhvi_section_title')}
+          nameLabel={t('sadhvi_name_label')}
+          namePlaceholder={t('sadhvi_name_placeholder')}
+          nameValue={form.sadhviName}
+          onNameChange={onSaintNameChange('sadhviName', 'sadhviCount')}
+          saints={approvedSadhviSaints}
+          quickPickHint={t('sadhvi_quick_pick_hint')}
+          onQuickPick={onSaintQuickPick('sadhviName', 'sadhviCount')}
+          countLabel={t('sadhvi_count_label')}
+          countValue={form.sadhviCount}
+          onCountChange={onSaintCountChange('sadhviCount')}
+          onStepCount={delta => stepSaintCount('sadhviCount', delta)}
+          decreaseLabel={t('decrease_sadhvi_count')}
+          increaseLabel={t('increase_sadhvi_count')}
+          decDisabled={sadhviDecDisabled}
+          incDisabled={sadhviIncDisabled}
+        />
         <Text style={s.title}>{t('organising_sangh_word')}</Text>
         {sanghs.map(sg => {
           const selected = sg.id === form.sanghId;
@@ -855,7 +985,10 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         <ReviewRow icon="footsteps-outline" label={t('review_vihar_word')}
           value={form.title.trim() ? `${form.title.trim()} · ${routeSummary}` : t('not_named_yet')} />
         {!!reviewSadhuSummary && (
-          <ReviewRow icon="person-outline" label={t('sadhu_name_word')} value={reviewSadhuSummary} />
+          <ReviewRow icon="person-outline" label={t('sadhu_section_title')} value={reviewSadhuSummary} />
+        )}
+        {!!reviewSadhviSummary && (
+          <ReviewRow icon="flower-outline" label={t('sadhvi_section_title')} value={reviewSadhviSummary} />
         )}
         <ReviewRow icon="people-outline" label={t('organising_sangh_word')} value={sangh?.name || t('not_chosen_yet')} />
         <ReviewRow icon="calendar-outline" label={t('dates_word')}
@@ -920,16 +1053,20 @@ const s = StyleSheet.create({
   dateLabel: { fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: COLORS.ink, marginBottom: 8 },
   dateButton: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 16, paddingVertical: 14, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', borderRadius: 8 },
   dateButtonText: { flex: 1, minWidth: 0, fontFamily: FONTS.regular, fontSize: 18, lineHeight: 24, color: COLORS.ink },
+  saintPanel: { padding: 14, borderRadius: 12, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, gap: 4, marginBottom: 14 },
+  saintPanelHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
+  saintPanelIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: COLORS.cream, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' },
+  saintPanelTitle: { fontFamily: FONTS.display, fontSize: 20, lineHeight: 26, color: COLORS.ink, flexShrink: 1 },
   quickPickWrap: { marginTop: -12, marginBottom: 16, gap: 8 },
   quickPickHint: { fontFamily: FONTS.medium, fontSize: 15, lineHeight: 20, color: COLORS.muted },
   quickPickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  quickChip: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border },
+  quickChip: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
   quickChipActive: { backgroundColor: COLORS.primaryDeep, borderColor: COLORS.primaryDeep },
   quickChipText: { fontFamily: FONTS.medium, fontSize: 15, lineHeight: 20, color: COLORS.ink },
   quickChipTextActive: { fontFamily: FONTS.bold, color: '#FFFFFF' },
-  stepperWrap: { marginBottom: 20 },
+  stepperWrap: { marginBottom: 4 },
   stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  stepperBtn: { minWidth: 56, minHeight: 56, borderRadius: 8, backgroundColor: COLORS.creamLight, borderWidth: 1.5, borderColor: '#c7c7c7', alignItems: 'center', justifyContent: 'center' },
+  stepperBtn: { minWidth: 56, minHeight: 56, borderRadius: 8, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', alignItems: 'center', justifyContent: 'center' },
   stepperBtnDisabled: { backgroundColor: COLORS.cream, borderColor: COLORS.border, opacity: 0.6 },
   stepperInput: { flex: 1, minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', borderRadius: 8, fontFamily: FONTS.bold, fontSize: 20, lineHeight: 26, color: COLORS.ink },
   dropdownWrap: { marginBottom: 20 },

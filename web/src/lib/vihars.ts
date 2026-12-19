@@ -95,14 +95,27 @@ export function formatStartSlot(slot?: string | null): string | null {
   return START_SLOT_LABELS[normalized] ?? null;
 }
 
-export function formatSadhuSummary(vihar: Pick<Vihar, 'sadhuName' | 'sadhuCount'>): string | null {
+function formatMonasticSummary(
+  name: string | null | undefined,
+  count: number | null | undefined,
+  singularLabel: string,
+  pluralLabel: string,
+): string | null {
   const parts: string[] = [];
-  const name = vihar.sadhuName?.trim();
-  if (name) parts.push(name);
-  if (typeof vihar.sadhuCount === 'number' && Number.isFinite(vihar.sadhuCount) && vihar.sadhuCount > 0) {
-    parts.push(vihar.sadhuCount === 1 ? '1 Sadhu / Sadhvi' : `${vihar.sadhuCount} Sadhu / Sadhvis`);
+  const trimmed = name?.trim();
+  if (trimmed) parts.push(trimmed);
+  if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
+    parts.push(count === 1 ? `1 ${singularLabel}` : `${count} ${pluralLabel}`);
   }
   return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+export function formatSadhuSummary(vihar: Pick<Vihar, 'sadhuName' | 'sadhuCount'>): string | null {
+  return formatMonasticSummary(vihar.sadhuName, vihar.sadhuCount, 'Sadhu', 'Sadhus');
+}
+
+export function formatSadhviSummary(vihar: Pick<Vihar, 'sadhviName' | 'sadhviCount'>): string | null {
+  return formatMonasticSummary(vihar.sadhviName, vihar.sadhviCount, 'Sadhvi', 'Sadhvis');
 }
 
 export function filterVihars(
@@ -113,8 +126,14 @@ export function filterVihars(
   return vihars.filter(vihar => {
     if (status !== 'all' && statusOf(vihar) !== status) return false;
     if (!needle) return true;
-    return [vihar.title, vihar.startCity, vihar.destination, vihar.sadhuName, formatStartSlot(vihar.startSlot)]
-      .some(value => value?.toLowerCase().includes(needle));
+    return [
+      vihar.title,
+      vihar.startCity,
+      vihar.destination,
+      vihar.sadhuName,
+      vihar.sadhviName,
+      formatStartSlot(vihar.startSlot),
+    ].some(value => value?.toLowerCase().includes(needle));
   });
 }
 

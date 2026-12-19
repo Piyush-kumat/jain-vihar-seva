@@ -110,6 +110,9 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
   const ended = v.status === 'completed';
   const segments = Array.isArray(v.routeSegments) ? v.routeSegments : [];
   const sadhuName = String(v.sadhuName || '').trim();
+  const hasSadhu = !!(sadhuName || v.sadhuCount > 0);
+  const sadhviName = String(v.sadhviName || '').trim();
+  const hasSadhvi = !!(sadhviName || v.sadhviCount > 0);
   const slot = START_SLOTS[v.startSlot] || null;
   const scheduleText = String(v.schedule || '').trim();
   async function act(action) {
@@ -137,11 +140,33 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
       <View style={styles.card}>
         <Text style={styles.routeTitle}>{v.title}</Text>
         <Text style={styles.body}>{t('route_line', { start: v.startCity, dest: v.destination, km: totalKm })}</Text>
-        {!!sadhuName && (
-          <InfoRow icon="person-outline" label={t('sadhu_name_word')} value={sadhuName} />
+        {hasSadhu && (
+          <View style={styles.saintBlock}>
+            <View style={styles.saintBlockHead}>
+              <Ionicons accessible={false} name="person-outline" size={20} color={COLORS.primaryDeep} />
+              <Text style={styles.saintBlockTitle}>{t('sadhu_section_title')}</Text>
+            </View>
+            {!!sadhuName && (
+              <InfoRow icon="person-outline" label={t('sadhu_name_word')} value={sadhuName} />
+            )}
+            {v.sadhuCount > 0 && (
+              <InfoRow icon="people-circle-outline" label={t('sadhu_count_word')} value={tp('sadhu_count_value', v.sadhuCount)} />
+            )}
+          </View>
         )}
-        {v.sadhuCount > 0 && (
-          <InfoRow icon="people-circle-outline" label={t('sadhu_count_word')} value={tp('sadhu_count_value', v.sadhuCount)} />
+        {hasSadhvi && (
+          <View style={styles.saintBlock}>
+            <View style={styles.saintBlockHead}>
+              <Ionicons accessible={false} name="flower-outline" size={20} color={COLORS.primaryDeep} />
+              <Text style={styles.saintBlockTitle}>{t('sadhvi_section_title')}</Text>
+            </View>
+            {!!sadhviName && (
+              <InfoRow icon="flower-outline" label={t('sadhvi_name_word')} value={sadhviName} />
+            )}
+            {v.sadhviCount > 0 && (
+              <InfoRow icon="people-circle-outline" label={t('sadhvi_count_word')} value={tp('sadhvi_count_value', v.sadhviCount)} />
+            )}
+          </View>
         )}
         <InfoRow
           icon="calendar-outline"
@@ -369,6 +394,27 @@ const styles = StyleSheet.create({
     fontSize: 18,
     lineHeight: 24,
     color: COLORS.ink,
+    flexShrink: 1,
+  },
+  saintBlock: {
+    backgroundColor: COLORS.creamLight,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginTop: 12,
+  },
+  saintBlockHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  saintBlockTitle: {
+    fontFamily: FONTS.display,
+    fontSize: 18,
+    lineHeight: 24,
+    color: COLORS.primaryDeep,
     flexShrink: 1,
   },
   slotBadge: {
