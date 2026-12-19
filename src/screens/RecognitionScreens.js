@@ -114,11 +114,18 @@ export function HistoryScreen({ goBack }) {
               <Text style={styles.rowTitle}>{v ? v.title : a.viharId}</Text>
               <Text style={styles.meta}>{formatDate(a.date, language)}</Text>
               <View style={styles.verifiedRow}>
-                <Ionicons name="checkmark-circle" size={20} color={COLORS.green} />
-                <Text style={styles.verifiedText}>{t(a.verified ? 'verified_word' : 'awaiting_admin')}</Text>
+                <Ionicons
+                  accessible={false}
+                  name={a.verified ? 'shield-checkmark' : 'time-outline'}
+                  size={20}
+                  color={a.verified ? COLORS.green : '#92400E'}
+                />
+                <Text style={[styles.verifiedText, !a.verified && styles.awaitingText]}>
+                  {t(a.verified ? 'marked_present_word' : 'awaiting_admin')}
+                </Text>
                 {a.punctual && (
                   <>
-                    <Ionicons name="time-outline" size={20} color={COLORS.muted} />
+                    <Ionicons accessible={false} name="time-outline" size={20} color={COLORS.muted} />
                     <Text style={styles.meta}>{t('punctual_word')}</Text>
                   </>
                 )}
@@ -138,7 +145,12 @@ export function HistoryScreen({ goBack }) {
               {formatDate(a.date, language)} • {state.vihars.find(x => x.id === a.viharId)?.title || a.viharId}
             </Text>
           </View>
-          <Ionicons name="checkmark-circle" size={28} color={COLORS.green} />
+          <Ionicons
+            accessible={false}
+            name={a.verified ? 'shield-checkmark' : 'time-outline'}
+            size={28}
+            color={a.verified ? COLORS.green : '#92400E'}
+          />
         </View>
       ))}
     </Page>
@@ -203,6 +215,9 @@ const styles = StyleSheet.create({
     fontSize: 16,
     lineHeight: 22,
     color: COLORS.green,
+  },
+  awaitingText: {
+    color: '#92400E',
   },
   youCard: {
     borderColor: COLORS.green,

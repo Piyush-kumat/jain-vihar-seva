@@ -94,7 +94,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
   const registered = isRegistered(v.id, currentUser.id);
   const sevaks = state.registrations.filter(r => r.viharId === v.id).map(r => userById(r.userId)).filter(Boolean);
   const totalKm = v.distanceKm;
-  const todayAtt = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
+  const todayRec = state.attendance.find(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
   const hasVerifiedAtt = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.verified);
   const isErrorMsg = feedback && !feedback.ok;
   const isOkMsg = feedback && feedback.ok && !feedback.busy && !!feedback.message;
@@ -169,10 +169,20 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
               <Ionicons name="checkmark-circle" size={26} color={COLORS.green} />
               <Text accessibilityLiveRegion="polite" style={styles.body}>{t('you_registered_body')}</Text>
             </View>
-            {todayAtt ? (
+            {todayRec ? (
               <View style={styles.doneRow}>
-                <Ionicons name="calendar-outline" size={26} color={COLORS.green} />
-                <Text accessibilityLiveRegion="polite" style={styles.body}>{t('today_verified_body')}</Text>
+                <Ionicons
+                  accessible={false}
+                  name={todayRec.verified ? 'shield-checkmark' : 'time-outline'}
+                  size={26}
+                  color={todayRec.verified ? COLORS.green : '#92400E'}
+                />
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[styles.body, styles.statusBody, todayRec.verified ? styles.statusVerified : styles.statusAwaiting]}
+                >
+                  {t(todayRec.verified ? 'today_marked_present_body' : 'today_awaiting_confirm_body')}
+                </Text>
               </View>
             ) : v.status !== 'active' ? (
               <Text style={styles.secondary}>{t('checkin_opens_on', { date: formatDate(v.startDate, language) })}</Text>
@@ -255,7 +265,8 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
         ) : (
           sevaks.map((s) => (
             <Pressable key={s.id} disabled={!admin} accessibilityRole={admin ? 'button' : undefined}
-              onPress={() => navigate('member', { userId: s.id })} style={[styles.participant, { minHeight: 60 }]}>
+              onPress={() => navigate('member', { userId: s.id })}
+              style={({ pressed }) => [styles.participant, { minHeight: 60 }, admin && pressed && { opacity: 0.7 }]}>
               <Avatar name={s.name} size={48} color={COLORS.primaryDeep} />
               <View style={styles.participantText}>
                 <Text style={styles.participantName}>
@@ -357,6 +368,19 @@ const styles = StyleSheet.create({
     gap: 10,
     marginBottom: 12,
   },
+  statusBody: {
+    flex: 1,
+    minWidth: 0,
+    marginBottom: 0,
+  },
+  statusVerified: {
+    fontFamily: FONTS.bold,
+    color: COLORS.green,
+  },
+  statusAwaiting: {
+    fontFamily: FONTS.bold,
+    color: '#92400E',
+  },
   bigButton: {
     minHeight: 56,
     justifyContent: 'center',
@@ -379,7 +403,7 @@ const styles = StyleSheet.create({
   emptyRouteMapsBtn: {
     marginTop: 4,
   },
-  feedback: { fontFamily: FONTS.medium, fontSize: 18, color: '#931F13', backgroundColor: COLORS.redBg, padding: 14, borderRadius: 12, marginBottom: 12 },
+  feedback: { fontFamily: FONTS.medium, fontSize: 18, color: COLORS.red, backgroundColor: COLORS.redBg, padding: 14, borderRadius: 12, marginBottom: 12 },
   feedbackOk: { fontFamily: FONTS.medium, fontSize: 17, lineHeight: 24, color: COLORS.green, backgroundColor: COLORS.greenBg, padding: 12, borderRadius: 10, marginBottom: 12 },
   segment: {
     marginBottom: 16,

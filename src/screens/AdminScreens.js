@@ -514,7 +514,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
           return (
             <Pressable key={sg.id} accessibilityRole="radio" accessibilityState={{ checked: selected }}
               accessibilityLabel={sg.name}
-              style={s.radio} onPress={() => { setForm(f => ({ ...f, sanghId: sg.id })); if (errors.length) setErrors([]); }}>
+              style={({ pressed }) => [s.radio, pressed && s.pressed]} onPress={() => { setForm(f => ({ ...f, sanghId: sg.id })); if (errors.length) setErrors([]); }}>
               <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={26} color={COLORS.primaryDeep} />
               <Text style={[s.body, { flex: 1 }]}>{sg.name}</Text>
             </Pressable>

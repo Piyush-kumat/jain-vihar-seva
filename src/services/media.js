@@ -29,8 +29,9 @@ export async function pickPhotoDataUrl() {
   const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 1 });
   const asset = picked.canceled ? null : picked.assets?.[0];
   if (!asset?.uri) return { canceled: true };
-  for (const [width, compress] of [[1280, 0.82], [960, 0.72], [720, 0.62]]) {
-    const result = await ImageManipulator.manipulateAsync(asset.uri, [{ resize: { width } }], {
+  for (const [width, compress] of [[1280, 0.82], [960, 0.72], [720, 0.62], [600, 0.55]]) {
+    const actions = asset.width && asset.width > width ? [{ resize: { width } }] : [];
+    const result = await ImageManipulator.manipulateAsync(asset.uri, actions, {
       compress, format: ImageManipulator.SaveFormat.JPEG, base64: true,
     });
     if (!result.base64) continue;
@@ -63,8 +64,8 @@ export async function shareImage(uri, mimeType, dialogTitle) {
 // keep it in the gallery.
 export async function downloadPhotoToGallery(source, name) {
   const target = await cachePath(name + '-' + stamp() + '.jpg');
-  const { uri } = await FileSystem.downloadAsync(source.uri, target, { headers: source.headers });
-  if (!uri) throw new Error('download failed');
+  const { uri, status } = await FileSystem.downloadAsync(source.uri, target, { headers: source.headers });
+  if (!uri || (typeof status === 'number' && status >= 400)) throw new Error('download failed');
   const saved = await saveImageToGallery(uri);
   if (saved.error === 'permission') throw Object.assign(new Error('permission'), { code: 'permission' });
   return { uri };

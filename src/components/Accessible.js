@@ -11,6 +11,7 @@ const INK = COLORS.ink;
 const PRIMARY_DEEP = COLORS.primaryDeep;
 const MUTED = COLORS.muted;
 const GREEN = COLORS.green;
+const PENDING_INK = '#92400E';
 
 export function Page({ title, right, goBack, children }) {
   const { t } = useApp();
@@ -73,12 +74,13 @@ export function RouteCard({ vihar, onPress, featured }) {
   const active = !ended && vihar.status === 'active';
   const status = ended ? t('status_completed') : active ? t('status_in_progress') : t('status_upcoming');
   const joined = isRegistered(vihar.id, currentUser.id);
-  const checked = state.attendance.some(a => a.viharId === vihar.id && a.userId === currentUser.id && a.date === today);
-  const action = ended || checked || (joined && !active) ? t('action_view_details') : joined ? t('action_view_checkin') : t('action_view_register');
+  const todayRec = state.attendance.find(a => a.viharId === vihar.id && a.userId === currentUser.id && a.date === today);
+  const todayLabel = todayRec ? t(todayRec.verified ? 'marked_present_today' : 'checkin_awaiting_short') : t('registered_word');
+  const action = ended || todayRec || (joined && !active) ? t('action_view_details') : joined ? t('action_view_checkin') : t('action_view_register');
   const cardA11yLabel = [
     status, t('a11y_from', { city: vihar.startCity }), formatDate(vihar.startDate, language),
     t('a11y_to', { city: vihar.destination }), formatDate(vihar.endDate, language), t('a11y_km', { km: vihar.distanceKm }),
-    featured && vihar.schedule, joined && (checked ? t('checked_in_today') : t('registered_word')),
+    featured && vihar.schedule, joined && todayLabel,
   ].filter(Boolean).join('. ');
   return (
     <View style={[s.card, featured && s.featuredCard]}>
@@ -105,7 +107,21 @@ export function RouteCard({ vihar, onPress, featured }) {
             <Text style={s.body}>{vihar.schedule}</Text>
           </View>
         )}
-        {joined && <Text style={s.confirmed}>{checked ? t('checked_in_today') : t('registered_word')}</Text>}
+        {joined && (
+          todayRec ? (
+            <View style={s.statusRow}>
+              <Ionicons
+                accessible={false}
+                name={todayRec.verified ? 'shield-checkmark' : 'time-outline'}
+                size={20}
+                color={todayRec.verified ? GREEN : PENDING_INK}
+              />
+              <Text style={[s.confirmed, !todayRec.verified && s.awaiting]}>{todayLabel}</Text>
+            </View>
+          ) : (
+            <Text style={s.confirmed}>{todayLabel}</Text>
+          )
+        )}
       </Pressable>
       <View style={s.cardFooter}>
         <Pressable accessibilityRole="button" accessibilityLabel={action} onPress={onPress}
@@ -176,7 +192,9 @@ const s = StyleSheet.create({
   city: { fontFamily: FONTS.bold, fontSize: 23, color: INK },
   schedule: { borderTopWidth: 1, borderColor: COLORS.border, paddingTop: 14, flexDirection: 'row', gap: 10 },
   body: { fontFamily: FONTS.regular, flex: 1, fontSize: 18, lineHeight: 26, color: INK },
-  confirmed: { fontFamily: FONTS.bold, fontSize: 18, color: GREEN },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  confirmed: { fontFamily: FONTS.bold, fontSize: 18, color: GREEN, flexShrink: 1 },
+  awaiting: { color: PENDING_INK },
   action: {
     flexGrow: 1,
     flexShrink: 1,

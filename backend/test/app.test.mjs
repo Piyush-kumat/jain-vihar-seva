@@ -457,3 +457,201 @@ test('member self-withdraw and admin participant removal', async t => {
   assert.equal(reJoined.state.vihars.find(v => v.id === planned.id).participants,2);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('signed-in users can edit profile details, mobile number and password', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  const BETTER_AUTH_SECRET = crypto.randomUUID();
+  const DB = {
+    exec: sql => db.exec(sql), dump() {},
+    prepare(query) {
+      const stmt = db.prepare(query);
+      let args = [];
+      return {
+        bind(...values) { args = values; return this; },
+        first: () => stmt.get(...args), run: () => stmt.run(...args), all: () => ({results:stmt.all(...args),meta:{changes:1}})
+      };
+    },
+    batch(stmts) {
+      db.exec('BEGIN');
+      try { const rows = stmts.map(x => x.all()); db.exec('COMMIT'); return rows; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
+    }
+  };
+  async function call(path, data, token, status=200) {
+    const req = new Request('https://local/'+path, { method:data?'POST':'GET', body:JSON.stringify(data),
+      headers:token ? {Authorization:'Bearer '+token} : {} });
+    const res = await worker.fetch(req,{DB,BETTER_AUTH_SECRET});
+    const result = await res.json();
+    assert.equal(res.status,status,path+' '+(result.error || ''));
+    return result;
+  }
+
+  const initial = { name:'Asha Shah', mobile:'9000000040', city:'Pune', state:'Maharashtra', password:'OldPass!1' };
+  const user = await call('signup', initial);
+  const secondDevice = await call('login', { mobile: initial.mobile, password: initial.password });
+  const other = await call('signup', { name:'Rohan Jain', mobile:'9000000041', city:'Nashik', state:'Maharashtra', password:'Other!1' });
+
+  // Unauthenticated and invalid inputs are rejected.
+  await call('profile', { name:'Asha', city:'Pune', state:'Maharashtra', mobile:initial.mobile }, null, 401);
+  await call('profile', { name:'   ', city:'Pune', state:'Maharashtra', mobile:initial.mobile }, user.token, 400);
+  await call('profile', { name:'Asha', city:'', state:'Maharashtra', mobile:initial.mobile }, user.token, 400);
+  await call('profile', { name:'Asha', city:'Pune', state:'Unknown', mobile:initial.mobile }, user.token, 400);
+  await call('profile', { name:'Asha', city:'Pune', state:'Maharashtra', mobile:'12345' }, user.token, 400);
+  await call('profile', { name:'Asha', city:'Pune', state:'Maharashtra', mobile:initial.mobile, newPassword:'short', currentPassword:initial.password }, user.token, 400);
+  await call('profile', { name:'Asha', city:'Pune', state:'Maharashtra', mobile:initial.mobile, newPassword:'      ', currentPassword:initial.password }, user.token, 400);
+
+  // Editing name, city and state works without currentPassword, trims whitespace,
+  // never escalates role or edits another user, and invalidates ETag for others.
+  const beforePoll = await worker.fetch(new Request('https://local/state', { headers: { Authorization:'Bearer '+other.token } }), { DB, BETTER_AUTH_SECRET });
+  const beforeTag = beforePoll.headers.get('etag');
+  await beforePoll.text();
+
+  const basic = await call('profile', {
+    name: '  Asha Mehta  ', city: '  Surat  ', state: 'Gujarat', mobile: initial.mobile,
+    role: 'super_admin', userId: other.currentUserId,
+  }, user.token);
+  assert.equal(basic.id, user.currentUserId);
+  const me = basic.state.users.find(u => u.id === user.currentUserId);
+  assert.equal(me.name, 'Asha Mehta');
+  assert.equal(me.city, 'Surat');
+  assert.equal(me.state, 'Gujarat');
+  assert.equal(me.mobile, initial.mobile);
+  assert.equal(me.role, 'Vihar Sevak');
+  assert.equal(basic.state.users.find(u => u.id === other.currentUserId).name, 'Rohan Jain');
+
+  const afterPoll = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization:'Bearer '+other.token, 'If-None-Match': beforeTag },
+  }), { DB, BETTER_AUTH_SECRET });
+  assert.equal(afterPoll.status, 200);
+  assert.notEqual(afterPoll.headers.get('etag'), beforeTag);
+  const otherView = await afterPoll.json();
+  assert.equal(otherView.state.users.find(u => u.id === user.currentUserId).name, 'Asha Mehta');
+  assert.equal(otherView.state.users.find(u => u.id === user.currentUserId).city, 'Surat');
+
+  // Changing mobile requires currentPassword and rejects duplicates.
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000042' }, user.token, 400);
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000042', currentPassword:'Wrong!1' }, user.token, 403);
+  await call('state', undefined, user.token, 200); // wrong currentPassword must not invalidate session
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:other.state.users.find(u=>u.id===other.currentUserId).mobile, currentPassword:initial.password }, user.token, 409);
+
+  const mobileUpdated = await call('profile', {
+    name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000042', currentPassword:initial.password,
+  }, user.token);
+  assert.equal(mobileUpdated.state.users.find(u => u.id === user.currentUserId).mobile, '9000000042');
+  await call('login', { mobile: initial.mobile, password: initial.password }, null, 403);
+  const reloginMobile = await call('login', { mobile: '9000000042', password: initial.password });
+  assert.equal(reloginMobile.currentUserId, user.currentUserId);
+  await call('logout', {}, reloginMobile.token);
+
+  // Changing password requires currentPassword, keeps current session alive,
+  // revokes other sessions, and updates sign-in credentials.
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000042', newPassword:'NewPass!2' }, user.token, 400);
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000042', newPassword:'NewPass!2', currentPassword:'Wrong!1' }, user.token, 403);
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000042', newPassword:'NewPass!2', currentPassword:initial.password }, user.token);
+  await call('state', undefined, user.token, 200);
+  await call('state', undefined, secondDevice.token, 401);
+  await call('login', { mobile:'9000000042', password:initial.password }, null, 403);
+  const reloginPassword = await call('login', { mobile:'9000000042', password:'NewPass!2' });
+  assert.equal(reloginPassword.currentUserId, user.currentUserId);
+
+  // Legacy PBKDF2 password works for profile verification and upgrades to scrypt.
+  const legacy = pbkdf2Sync('NewPass!2','legacySalt',100000,32,'sha256').toString('hex');
+  db.prepare("UPDATE account_passwords SET salt='legacySalt',verifier=?,iterations=100000 WHERE user_id=?").run(legacy, user.currentUserId);
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000043', currentPassword:'Wrong!1' }, user.token, 403);
+  await call('profile', { name:'Asha Mehta', city:'Surat', state:'Gujarat', mobile:'9000000043', currentPassword:'NewPass!2' }, user.token);
+  assert.equal(db.prepare('SELECT iterations FROM account_passwords WHERE user_id=?').get(user.currentUserId).iterations, 0);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('group photo: GET /photo returns exact binary bytes when D1 returns BLOB as plain JS Array', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  const BETTER_AUTH_SECRET = crypto.randomUUID();
+  const toD1Row = row => {
+    if (!row || typeof row !== 'object') return row;
+    const copy = { ...row };
+    for (const [k, v] of Object.entries(copy)) {
+      if (v instanceof Uint8Array) copy[k] = Array.from(v);
+    }
+    return copy;
+  };
+  const DB = {
+    exec: sql => db.exec(sql), dump() {},
+    prepare(query) {
+      const stmt = db.prepare(query);
+      let args = [];
+      return {
+        bind(...values) { args = values; return this; },
+        first: () => toD1Row(stmt.get(...args)),
+        run: () => stmt.run(...args),
+        all: () => ({ results: stmt.all(...args).map(toD1Row), meta: { changes: 1 } }),
+      };
+    },
+    batch(stmts) {
+      db.exec('BEGIN');
+      try { const rows = stmts.map(x => x.all()); db.exec('COMMIT'); return rows; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
+    },
+  };
+  async function call(path, data, token, status=200) {
+    const req = new Request('https://local/'+path, { method:data?'POST':'GET', body:JSON.stringify(data),
+      headers:token ? {Authorization:'Bearer '+token} : {} });
+    const res = await worker.fetch(req,{DB,BETTER_AUTH_SECRET});
+    const result = await res.json();
+    assert.equal(res.status,status,path+' '+(result.error || ''));
+    return result;
+  }
+
+  const profile = { name:'Photo Admin', mobile:'9000000050', city:'Pune', state:'Maharashtra', password:'Six!42' };
+  const admin = await call('signup', profile);
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+  const member = await call('signup', { ...profile, name:'Photo Member', mobile:'9000000051' });
+  const created = await call('vihars', {
+    title:'D1 Photo Walk', schedule:'Morning', startDate:day(), endDate:day(), sanghId:'SANGH001', startCity:'Pune',
+    routeSegments:[{ to:'Temple', km:2 }],
+  }, admin.token);
+
+  // Build binary payload starting with JPEG SOI/APP0 header and covering all byte values 0x00..0xFF.
+  const jpeg = new Uint8Array(2048);
+  jpeg.set([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01], 0);
+  for (let i = 12; i < jpeg.length - 2; i++) jpeg[i] = i & 0xFF;
+  jpeg[jpeg.length - 2] = 0xFF;
+  jpeg[jpeg.length - 1] = 0xD9;
+  const dataUrl = 'data:image/jpeg;base64,' + Buffer.from(jpeg).toString('base64');
+
+  const uploaded = await call('vihars/photo', { viharId: created.id, dataUrl }, admin.token);
+  const expectedVersion = uploaded.state.vihars[0].photoVersion;
+  assert.ok(expectedVersion);
+
+  // Confirm the simulated D1 driver really yields a plain JS Array of numbers for the BLOB column.
+  const simulatedRow = DB.prepare('SELECT bytes FROM vihar_photos WHERE vihar_id=?').bind(created.id).first();
+  assert.equal(Array.isArray(simulatedRow.bytes), true);
+  assert.equal(simulatedRow.bytes[0], 0xFF);
+  assert.equal(simulatedRow.bytes[1], 0xD8);
+
+  const res = await worker.fetch(
+    new Request('https://local/photo?viharId=' + encodeURIComponent(created.id), {
+      headers: { Authorization: 'Bearer ' + member.token },
+    }),
+    { DB, BETTER_AUTH_SECRET }
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'image/jpeg');
+  assert.equal(res.headers.get('etag'), '"' + expectedVersion + '"');
+  const received = new Uint8Array(await res.arrayBuffer());
+  assert.equal(received.byteLength, jpeg.byteLength);
+  assert.deepEqual(received, jpeg);
+
+  // Empty BLOB returns 404 rather than serving an empty broken image.
+  db.prepare('UPDATE vihar_photos SET bytes=? WHERE vihar_id=?').run(new Uint8Array(0), created.id);
+  const emptyRes = await worker.fetch(
+    new Request('https://local/photo?viharId=' + encodeURIComponent(created.id), {
+      headers: { Authorization: 'Bearer ' + member.token },
+    }),
+    { DB, BETTER_AUTH_SECRET }
+  );
+  assert.equal(emptyRes.status, 404);
+});

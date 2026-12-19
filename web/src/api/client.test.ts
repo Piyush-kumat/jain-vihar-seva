@@ -179,4 +179,107 @@ describe('api client', () => {
       message: 'Only admins can remove participants.',
     });
   });
+
+  it('posts a group photo data URL to /vihars/photo with bearer auth', async () => {
+    const dataUrl = 'data:image/jpeg;base64,/9j/4AAQSkZJRg==';
+    fetchMock.mockResolvedValueOnce(
+      respond({
+        ...snapshot,
+        id: 'v1',
+        state: {
+          ...snapshot.state,
+          vihars: [{ ...snapshot.state.vihars[0], photoVersion: '2026-12-19T12:00:00Z' }],
+        },
+      }),
+    );
+
+    const result = await api.uploadViharPhoto('session-token', 'v1', dataUrl);
+
+    expect(result.state.vihars[0]?.photoVersion).toBe('2026-12-19T12:00:00Z');
+    const { url, init } = lastCall();
+    expect(url).toBe('/api/vihars/photo');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ viharId: 'v1', dataUrl });
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token');
+  });
+
+  it('surfaces errors from /vihars/photo', async () => {
+    fetchMock.mockResolvedValueOnce(
+      respond({ error: 'Only admins can change the group photo.' }, 403),
+    );
+
+    await expect(
+      api.uploadViharPhoto('session-token', 'v1', 'data:image/jpeg;base64,/9j/'),
+    ).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 403,
+      message: 'Only admins can change the group photo.',
+    });
+  });
+
+  it('posts the photo removal payload to /vihars/photo/remove with bearer auth', async () => {
+    fetchMock.mockResolvedValueOnce(
+      respond({
+        ...snapshot,
+        id: 'v1',
+        state: {
+          ...snapshot.state,
+          vihars: [{ ...snapshot.state.vihars[0], photoVersion: null }],
+        },
+      }),
+    );
+
+    const result = await api.removeViharPhoto('session-token', 'v1');
+
+    expect(result.state.vihars[0]?.photoVersion).toBeNull();
+    const { url, init } = lastCall();
+    expect(url).toBe('/api/vihars/photo/remove');
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(String(init?.body))).toEqual({ viharId: 'v1' });
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token');
+  });
+
+  it('fetches an authenticated group photo blob with version cache-buster', async () => {
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    fetchMock.mockResolvedValueOnce(
+      new Response(bytes, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }),
+    );
+
+    const blob = await api.fetchViharPhoto('session-token', 'v1', '2026-12-19T12:00:00Z');
+
+    expect(blob).toBeInstanceOf(Blob);
+    expect(blob.size).toBe(4);
+    const { url, init } = lastCall();
+    expect(url).toBe('/api/photo?viharId=v1&v=2026-12-19T12%3A00%3A00Z');
+    expect(init?.method).toBe('GET');
+    expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token');
+  });
+
+  it('omits the version parameter when fetching a group photo without version', async () => {
+    fetchMock.mockResolvedValueOnce(
+      new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'Content-Type': 'image/png' } }),
+    );
+
+    await api.fetchViharPhoto('session-token', 'v1');
+
+    const { url } = lastCall();
+    expect(url).toBe('/api/photo?viharId=v1');
+  });
+
+  it('throws ApiError when fetching a group photo fails with HTTP or network error', async () => {
+    fetchMock.mockResolvedValueOnce(respond({ error: 'No photo for this Vihar.' }, 404));
+
+    await expect(api.fetchViharPhoto('session-token', 'v1', 'v1')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 404,
+      message: 'No photo for this Vihar.',
+    });
+
+    fetchMock.mockRejectedValueOnce(new TypeError('network down'));
+
+    await expect(api.fetchViharPhoto('session-token', 'v1', 'v1')).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 0,
+    });
+  });
 });

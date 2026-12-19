@@ -33,7 +33,7 @@ Distances are read from the walking map, not typed: pick both places for a day a
 After the event, **Vihars → Manage Vihar** has two sharing tools:
 
 - **Group photo** — add one photo from the phone's gallery; it is downscaled before upload and stored with the Vihar, and every registered member can open the Vihar and save the same photo from their own phone.
-- **Share poster** — builds a 1080×1080 image of the Vihar with registered, present and absent counts and the name lists, ready to download or share to Instagram or WhatsApp.
+- **Share poster** — builds a 1080×1350 commemorative Vihar card in three styles (Sunrise, Royal, Classic) with route, distance, attendance stats, sevak roster and optional group photo, ready to download or share to WhatsApp or Instagram.
 
 Photos are served by the API behind the session check, never from a public URL, and are stored in D1 because R2 is not enabled on the account. A photo must fit in one D1 row (the app downscales to roughly 1280 px before upload).
 

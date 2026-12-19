@@ -18,18 +18,9 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { Ionicons } from '@expo/vector-icons';
 import brandLogo from '../../assets/vihar-hub.png';
-import { COLORS as C, FONTS as F } from '../theme';
+import { COLORS as C, FONTS as F, normalizeMobile } from '../theme';
 import { useApp } from '../store/AppContext';
 import { ChoiceBar, LanguageSwitcher } from '../components/ui';
-
-// Pasted numbers often arrive as +91… / 91… / 0…; strip the trunk prefix
-// before truncating, or the first 10 digits would be the wrong number.
-function normalizeMobile(text) {
-  let digits = String(text || '').replace(/\D/g, '');
-  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
-  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
-  return digits.slice(0, 10);
-}
 
 function Masthead({ width, compact }) {
   const size = Math.min(width * 0.66, compact ? 160 : 248);

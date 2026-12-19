@@ -1,6 +1,6 @@
 import { GoogleMapsButton, RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
-import { ProfileScreen } from './AdminProfileScreens';
+import { EditProfileScreen, ProfileScreen } from './AdminProfileScreens';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, BackHandler, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import TabShell from '../components/TabShell';
@@ -166,7 +166,7 @@ export function AdminViharsScreen({ navigate }) {
           return (
             <Pressable key={f.key} accessibilityRole="tab" accessibilityState={{ selected }}
               accessibilityLabel={t(f.labelKey)} onPress={() => setFilter(f.key)}
-              style={[s.option, selected && s.selected]}>
+              style={({ pressed }) => [s.option, selected && s.selected, pressed && s.pressed]}>
               <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}
                 style={[s.choice, { fontSize: compactFilter ? 13 : 15 }, selected && s.on]}>{t(f.labelKey)}</Text>
             </Pressable>
@@ -302,10 +302,26 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
     const presentIds = new Set(state.attendance.filter(a => a.viharId === vihar.id).map(a => a.userId));
     const present = roster.filter(p => presentIds.has(p.id));
     const absent = roster.filter(p => !presentIds.has(p.id));
+    const statusKey = statusKeyOf(vihar);
+    const sameDay = !vihar.endDate || vihar.startDate === vihar.endDate;
+    const dates = sameDay
+      ? formatDate(vihar.startDate, language)
+      : t('date_range', { start: formatDate(vihar.startDate, language), end: formatDate(vihar.endDate, language) });
+    const statusBadgeKey = statusKey === 'completed'
+      ? 'poster_status_completed'
+      : statusKey === 'active'
+        ? 'poster_status_active'
+        : 'poster_status_planned';
     return {
       title: vihar.title,
       route: t('route_line', { start: vihar.startCity, dest: vihar.destination, km: vihar.distanceKm }),
-      dates: t('date_range', { start: formatDate(vihar.startDate, language), end: formatDate(vihar.endDate, language) }),
+      startCity: vihar.startCity,
+      destination: vihar.destination,
+      distanceKm: vihar.distanceKm,
+      daysCount: (vihar.routeSegments || []).length || 1,
+      sanghName: sanghById(vihar.sanghId)?.name || '',
+      dates,
+      status: statusKey,
       registered: roster.length,
       present: present.length,
       absent: absent.length,
@@ -313,9 +329,20 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
       absentNames: absent.map(p => p.name),
       labels: {
         jai: t('jai_jinendra'),
+        tagline: t('poster_tagline'),
+        statusBadge: t(statusBadgeKey),
+        from: t('poster_from'),
+        to: t('poster_to'),
+        route: t('poster_route_word'),
+        kmUnit: t('poster_km_unit'),
         registered: t('poster_registered'),
         present: t('poster_present'),
         absent: t('poster_absent'),
+        presentHeading: t('poster_present_heading'),
+        absentHeading: t('poster_absent_heading'),
+        attendanceRate: t('poster_attendance_rate'),
+        fullAttendance: t('poster_full_attendance'),
+        moreWord: t('poster_more_word'),
         people: t('poster_people_word'),
         nonePresent: t('poster_none_present'),
       },
@@ -381,7 +408,7 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
           </View>
         </View>
         <Text style={s.meta}>{t('route_line', { start: v.startCity, dest: v.destination, km: totalKm })}</Text>
-        <ManageRow icon="calendar-outline" label={t('dates_word')} value={t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) })} />
+        <ManageRow icon="calendar-outline" label={t('dates_word')} value={!v.endDate || v.startDate === v.endDate ? formatDate(v.startDate, language) : t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) })} />
         <ManageRow icon="people-outline" label={t('organising_sangh_word')} value={sanghById(v.sanghId)?.name || v.sanghId} />
         <ManageRow icon="time-outline" label={t('assembly_schedule_title')} value={v.schedule || t('schedule_tba')} />
         <GoogleMapsButton vihar={v} />
@@ -519,7 +546,12 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         <PrimaryButton icon="download-outline" title={t('poster_download')} onPress={() => setPosterOpen(true)} />
       </View>
 
-      <PosterSheet visible={posterOpen} onClose={() => setPosterOpen(false)} poster={posterFor(v)} />
+      <PosterSheet
+        visible={posterOpen}
+        onClose={() => setPosterOpen(false)}
+        poster={posterOpen ? posterFor(v) : null}
+        photoSource={posterOpen && v.photoVersion ? photoSource(v.id, v.photoVersion) : null}
+      />
 
       {currentUser.role === 'Super Admin' && (
         <SecondaryButton danger icon="trash-outline" title={t('delete_vihar')}
@@ -537,19 +569,23 @@ const ADMIN_TABS = [
   { key: 'me', labelKey: 'admin_word', icon: 'shield-outline', iconActive: 'shield-checkmark' },
 ];
 
-const ADMIN_STACK = ['manage', 'edit', 'member', 'attendance', 'notifications', 'saints', 'sevaks', 'history', 'top3'];
+const ADMIN_STACK = ['manage', 'edit', 'member', 'attendance', 'notifications', 'saints', 'sevaks', 'history', 'top3', 'editProfile'];
 
 export function AdminShell() {
   const [tab, setTab] = useState('dashboard');
   const [draft, setDraft] = useState(0);
   const [stack, setStack] = useState([]);
+  const [profileSaved, setProfileSaved] = useState(false);
   const navigate = (name, params = {}) => {
     if (ADMIN_TABS.some(t => t.key === name)) {
+      if (name !== 'me') setProfileSaved(false);
       setTab(name);
       setStack([]);
     } else if (ADMIN_STACK.includes(name)) {
+      setProfileSaved(false);
       setStack((st) => [...st, { name, params }]);
     } else {
+      setProfileSaved(false);
       setTab('dashboard');
       setStack([]);
     }
@@ -578,7 +614,7 @@ export function AdminShell() {
         }} />
       );
       case 'people': return <AdminPeopleScreen navigate={navigate} />;
-      case 'me': return <ProfileScreen admin right={<AdminChip />} navigate={navigate} />;
+      case 'me': return <ProfileScreen admin right={<AdminChip />} navigate={navigate} savedNotice={profileSaved} onClearNotice={() => setProfileSaved(false)} />;
       default: return <AdminDashboardScreen navigate={navigate} />;
     }
   };
@@ -595,12 +631,13 @@ export function AdminShell() {
       case 'sevaks': return <SevaksScreen goBack={goBack} />;
       case 'history': return <HistoryScreen goBack={goBack} />;
       case 'top3': return <Top3Screen goBack={goBack} />;
+      case 'editProfile': return <EditProfileScreen right={<AdminChip />} goBack={goBack} onSaved={() => { setProfileSaved(true); goBack(); }} />;
       default: return renderTab();
     }
   };
 
   return (
-    <TabShell tabs={ADMIN_TABS} active={tab} renderTab={renderTab} select={key => { setTab(key); setStack([]); }}>
+    <TabShell tabs={ADMIN_TABS} active={tab} renderTab={renderTab} select={key => { if (key !== 'me') setProfileSaved(false); setTab(key); setStack([]); }}>
       {current ? renderStack() : null}
     </TabShell>
   );

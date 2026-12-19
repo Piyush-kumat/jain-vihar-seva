@@ -317,6 +317,7 @@ export function AppProvider({ children }) {
     tp: (baseKey, count, params) => translatePlural(language, baseKey, count, params),
     sanghById: id => state?.sanghs?.find(s => s.id === id),
     signIn: (data, signup) => submit(signup ? '/signup' : '/login', data),
+    updateProfile: data => submit('/profile', data),
     logout,
     editVihar: data => submit('/vihars/edit', data),
     deleteVihar: viharId => submit('/vihars/delete', { viharId }),

@@ -25,6 +25,7 @@
   html {
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
+    scroll-padding-top: 4.5rem;
   }
 
   body {
@@ -74,19 +75,25 @@
     padding: 0.62rem 0.8rem;
     color: var(--color-ink);
     font-family: var(--font-sans);
-    font-size: 13.5px;
+    font-size: 16px;
     line-height: 1.4;
     transition: border-color 120ms ease, box-shadow 120ms ease;
   }
 
+  @media (min-width: 640px) {
+    .field-input {
+      font-size: 13.5px;
+    }
+  }
+
   .field-input::placeholder {
-    color: #9a9a9a;
+    color: var(--color-faint);
   }
 
   .field-input:focus {
-    border-color: var(--color-brand);
-    outline: none;
-    box-shadow: 0 0 0 3px rgba(250, 82, 15, 0.14);
+    border-color: var(--color-brand-deep);
+    outline: 2px solid transparent;
+    box-shadow: 0 0 0 3px rgba(204, 58, 5, 0.18);
   }
 
   .field-input:disabled {

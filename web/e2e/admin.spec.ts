@@ -1,4 +1,54 @@
+import { deflateSync } from 'node:zlib';
 import { expect, test, type Page } from '@playwright/test';
+
+function crc32(buffer: Buffer): number {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length, 0);
+  const typeBytes = Buffer.from(type, 'ascii');
+  const crcBytes = Buffer.alloc(4);
+  crcBytes.writeUInt32BE(crc32(Buffer.concat([typeBytes, data])), 0);
+  return Buffer.concat([length, typeBytes, data, crcBytes]);
+}
+
+function createSamplePng(width = 64, height = 48): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // RGB
+  const stride = 1 + width * 3;
+  const raw = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y += 1) {
+    const row = y * stride;
+    raw[row] = 0;
+    for (let x = 0; x < width; x += 1) {
+      const px = row + 1 + x * 3;
+      raw[px] = 250;
+      raw[px + 1] = 82 + ((x * 2) % 120);
+      raw[px + 2] = 15 + ((y * 3) % 120);
+    }
+  }
+  return Buffer.concat([
+    signature,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const SAMPLE_PNG = createSamplePng();
 
 type User = {
   id: string;
@@ -19,6 +69,7 @@ type Vihar = {
   participants?: number;
   distanceKm?: number | null;
   createdBy?: string | null;
+  photoVersion?: string | null;
 };
 
 type Registration = {
@@ -104,10 +155,13 @@ type MockOptions = {
   vihars?: Vihar[];
   registrations?: Registration[];
   attendance?: Attendance[];
+  photos?: Record<string, { mime: string; bytes: Buffer }>;
   loginError?: { status: number; message: string };
   deleteError?: { status: number; message: string };
   removeError?: { status: number; message: string };
   withdrawError?: { status: number; message: string };
+  photoUploadError?: { status: number; message: string };
+  photoRemoveError?: { status: number; message: string };
 };
 
 type MockApi = {
@@ -118,6 +172,9 @@ type MockApi = {
     deleteCalls: Array<{ viharId: string; authorization: string | null }>;
     removeCalls: Array<{ viharId: string; userId: string; authorization: string | null }>;
     withdrawCalls: Array<{ viharId: string; authorization: string | null }>;
+    photoUploadCalls: Array<{ viharId: string; dataUrl: string; authorization: string | null }>;
+    photoRemoveCalls: Array<{ viharId: string; authorization: string | null }>;
+    photoFetchCalls: Array<{ viharId: string; version: string | null; authorization: string | null }>;
     lastLoginBody: { mobile?: string; password?: string } | null;
     vihars: Vihar[];
     registrations: Registration[];
@@ -138,6 +195,11 @@ type MockApi = {
 };
 
 async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> {
+  const photoStore = new Map<string, { mime: string; bytes: Buffer }>(
+    Object.entries(options.photos ?? {}).map(([viharId, photo]) => [viharId, { ...photo }]),
+  );
+  let photoCounter = 0;
+
   const mock: MockApi = {
     state: {
       loginCalls: 0,
@@ -146,6 +208,9 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> 
       deleteCalls: [],
       removeCalls: [],
       withdrawCalls: [],
+      photoUploadCalls: [],
+      photoRemoveCalls: [],
+      photoFetchCalls: [],
       lastLoginBody: null,
       vihars: (options.vihars ?? VIHARS).map(vihar => ({ ...vihar })),
       registrations: (options.registrations ?? REGISTRATIONS).map(reg => ({ ...reg })),
@@ -173,7 +238,8 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> 
 
   await page.route(url => url.pathname.startsWith('/api/'), async route => {
     const request = route.request();
-    const path = new URL(request.url()).pathname.replace(/^\/api/, '');
+    const parsedUrl = new URL(request.url());
+    const path = parsedUrl.pathname.replace(/^\/api/, '');
     const method = request.method();
     const authorization = request.headers()['authorization'] ?? null;
 
@@ -195,12 +261,61 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> 
       return route.fulfill(json(200, mock.snapshot()));
     }
 
+    if (path === '/photo' && method === 'GET') {
+      const viharId = parsedUrl.searchParams.get('viharId') ?? '';
+      const version = parsedUrl.searchParams.get('v');
+      mock.state.photoFetchCalls.push({ viharId, version, authorization });
+      const stored = photoStore.get(viharId);
+      if (!stored) {
+        return route.fulfill(json(404, { error: 'No photo for this Vihar.' }));
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: stored.mime,
+        body: stored.bytes,
+      });
+    }
+
+    if (path === '/vihars/photo' && method === 'POST') {
+      const body = request.postDataJSON() as { viharId: string; dataUrl: string };
+      mock.state.photoUploadCalls.push({ viharId: body.viharId, dataUrl: body.dataUrl, authorization });
+      if (options.photoUploadError) {
+        return route.fulfill(json(options.photoUploadError.status, { error: options.photoUploadError.message }));
+      }
+      const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(body.dataUrl || '');
+      if (!match) {
+        return route.fulfill(json(400, { error: 'Choose a JPEG, PNG or WebP photo.' }));
+      }
+      const mime = match[1] === 'jpg' ? 'image/jpeg' : `image/${match[1]}`;
+      photoStore.set(body.viharId, { mime, bytes: Buffer.from(match[2], 'base64') });
+      photoCounter += 1;
+      const version = `2026-12-19T12:00:0${photoCounter}Z`;
+      mock.state.vihars = mock.state.vihars.map(vihar =>
+        vihar.id === body.viharId ? { ...vihar, photoVersion: version } : vihar,
+      );
+      return route.fulfill(json(200, { ...mock.snapshot(), id: body.viharId }));
+    }
+
+    if (path === '/vihars/photo/remove' && method === 'POST') {
+      const body = request.postDataJSON() as { viharId: string };
+      mock.state.photoRemoveCalls.push({ viharId: body.viharId, authorization });
+      if (options.photoRemoveError) {
+        return route.fulfill(json(options.photoRemoveError.status, { error: options.photoRemoveError.message }));
+      }
+      photoStore.delete(body.viharId);
+      mock.state.vihars = mock.state.vihars.map(vihar =>
+        vihar.id === body.viharId ? { ...vihar, photoVersion: null } : vihar,
+      );
+      return route.fulfill(json(200, { ...mock.snapshot(), id: body.viharId }));
+    }
+
     if (path === '/vihars/delete' && method === 'POST') {
       const body = request.postDataJSON() as { viharId: string };
       mock.state.deleteCalls.push({ viharId: body.viharId, authorization });
       if (options.deleteError) {
         return route.fulfill(json(options.deleteError.status, { error: options.deleteError.message }));
       }
+      photoStore.delete(body.viharId);
       mock.state.vihars = mock.state.vihars.filter(vihar => vihar.id !== body.viharId);
       mock.state.registrations = mock.state.registrations.filter(reg => reg.viharId !== body.viharId);
       mock.state.attendance = mock.state.attendance.filter(att => att.viharId !== body.viharId);
@@ -627,7 +742,125 @@ test.describe('Admin console', () => {
     await checkFits();
 
     await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+    await dialog.getByRole('tab', { name: /Group photo/i }).click();
+    await expect(dialog).toContainText('Choose an image or press Ctrl+V / Cmd+V to paste a photo');
+    await checkFits();
+
     await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toHaveCount(0);
+  });
+
+  test('allows an admin to upload a group photo file, preview it, and remove it after confirmation', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole('tab', { name: /Group photo/i }).click();
+    await expect(dialog).toContainText('Choose an image or press Ctrl+V / Cmd+V to paste a photo');
+
+    await dialog.locator('input[type="file"]').setInputFiles({
+      name: 'sunrise-group.png',
+      mimeType: 'image/png',
+      buffer: SAMPLE_PNG,
+    });
+
+    await expect(page.getByRole('status')).toContainText('Group photo updated for “Sunrise Yatra”.');
+    expect(mock.state.photoUploadCalls).toHaveLength(1);
+    expect(mock.state.photoUploadCalls[0]?.viharId).toBe('v-1');
+    expect(mock.state.photoUploadCalls[0]?.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(mock.state.photoUploadCalls[0]?.dataUrl).toMatch(/^data:image\/(jpeg|png|webp);base64,/);
+
+    const preview = dialog.getByRole('img', { name: 'Group photo for Sunrise Yatra' });
+    await expect(preview).toBeVisible();
+    await expect.poll(async () => preview.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await expect(dialog.getByRole('link', { name: 'Download photo' })).toBeVisible();
+    expect(mock.state.photoFetchCalls).toEqual([
+      { viharId: 'v-1', version: '2026-12-19T12:00:01Z', authorization: `Bearer ${TOKEN}` },
+    ]);
+
+    await dialog.getByRole('button', { name: 'Remove photo' }).click();
+    await expect(dialog).toContainText('Remove the group photo for Sunrise Yatra?');
+    await dialog.getByRole('button', { name: 'Confirm remove photo' }).click();
+
+    await expect(page.getByRole('status')).toContainText('Group photo removed from “Sunrise Yatra”.');
+    await expect(preview).toHaveCount(0);
+    expect(mock.state.photoRemoveCalls).toEqual([{ viharId: 'v-1', authorization: `Bearer ${TOKEN}` }]);
+  });
+
+  test('allows an admin to paste a group photo from the clipboard on the Group photo tab', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole('tab', { name: /Group photo/i }).click();
+
+    await page.evaluate(base64 => {
+      const bytes = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+      const file = new File([bytes], 'pasted-group.png', { type: 'image/png' });
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(file);
+      const pasteEvent = new ClipboardEvent('paste', {
+        clipboardData: dataTransfer,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(pasteEvent);
+    }, SAMPLE_PNG.toString('base64'));
+
+    await expect(page.getByRole('status')).toContainText('Group photo updated for “Sunrise Yatra”.');
+    expect(mock.state.photoUploadCalls).toHaveLength(1);
+    expect(mock.state.photoUploadCalls[0]?.viharId).toBe('v-1');
+
+    const preview = dialog.getByRole('img', { name: 'Group photo for Sunrise Yatra' });
+    await expect(preview).toBeVisible();
+    await expect.poll(async () => preview.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+  });
+
+  test('shows a read-only group photo view for non-admin accounts', async ({ page }) => {
+    const viharsWithPhoto = VIHARS.map(vihar =>
+      vihar.id === 'v-1' ? { ...vihar, photoVersion: '2026-12-19T09:00:00Z' } : vihar,
+    );
+    await mockApi(page, {
+      userId: 'u-seva',
+      vihars: viharsWithPhoto,
+      photos: {
+        'v-1': { mime: 'image/png', bytes: SAMPLE_PNG },
+      },
+    });
+    await page.goto('/');
+    await signIn(page, '9876500001', 'seva-password');
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const withPhotoDialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(withPhotoDialog).toBeVisible();
+
+    await withPhotoDialog.getByRole('tab', { name: /Group photo/i }).click();
+    const preview = withPhotoDialog.getByRole('img', { name: 'Group photo for Sunrise Yatra' });
+    await expect(preview).toBeVisible();
+    await expect.poll(async () => preview.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await expect(withPhotoDialog.getByRole('link', { name: 'Download photo' })).toBeVisible();
+    await expect(withPhotoDialog.getByRole('button', { name: /Choose photo|Replace photo|Remove photo/i })).toHaveCount(0);
+    await expect(withPhotoDialog.locator('input[type="file"]')).toHaveCount(0);
+
+    await withPhotoDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(withPhotoDialog).toHaveCount(0);
+
+    await viharRow(page, 'Monsoon Padyatra').getByRole('button', { name: 'Manage sevaks for Monsoon Padyatra' }).click();
+    const emptyPhotoDialog = page.getByRole('dialog', { name: 'Monsoon Padyatra' });
+    await expect(emptyPhotoDialog).toBeVisible();
+
+    await emptyPhotoDialog.getByRole('tab', { name: /Group photo/i }).click();
+    await expect(emptyPhotoDialog).toContainText('No group photo uploaded yet.');
+    await expect(emptyPhotoDialog.getByRole('button', { name: /Choose photo|Replace photo|Remove photo/i })).toHaveCount(0);
+    await expect(emptyPhotoDialog.locator('input[type="file"]')).toHaveCount(0);
   });
 });

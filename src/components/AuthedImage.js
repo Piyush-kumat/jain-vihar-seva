@@ -20,6 +20,20 @@ function toBase64(bytes) {
   return out;
 }
 
+export async function fetchAuthedDataUrl(source, signal) {
+  const url = source?.uri;
+  if (!url) return null;
+  const token = source?.headers?.Authorization;
+  const response = await fetch(url, {
+    headers: token ? { Authorization: token } : {},
+    signal,
+  });
+  if (!response.ok) throw new Error('photo ' + response.status);
+  const buffer = await response.arrayBuffer();
+  const type = response.headers.get('content-type') || 'image/jpeg';
+  return 'data:' + type + ';base64,' + toBase64(new Uint8Array(buffer));
+}
+
 // Photos live behind the API's session check, so they cannot be a plain URL.
 // React Native's Image headers support is unreliable on Android, so fetch the
 // bytes with the token and hand the renderer a data URL instead.
@@ -36,12 +50,8 @@ export function AuthedImage({ source, style, accessibilityLabel }) {
     if (!url) return () => { alive = false; };
     (async () => {
       try {
-        const response = await fetch(url, { headers: token ? { Authorization: token } : {} });
-        if (!response.ok) throw new Error('photo ' + response.status);
-        const buffer = await response.arrayBuffer();
-        if (!alive) return;
-        const type = response.headers.get('content-type') || 'image/jpeg';
-        setUri('data:' + type + ';base64,' + toBase64(new Uint8Array(buffer)));
+        const dataUrl = await fetchAuthedDataUrl({ uri: url, headers: token ? { Authorization: token } : {} });
+        if (alive) setUri(dataUrl);
       } catch {
         if (alive) setFailed(true);
       }

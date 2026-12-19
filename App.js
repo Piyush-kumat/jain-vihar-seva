@@ -19,7 +19,7 @@ import HomeScreen from './src/screens/HomeScreen';
 import { ViharListScreen, ViharDetailScreen } from './src/screens/ViharScreens';
 import { AttendanceScreen, NotificationsScreen, SaintsScreen, SevaksScreen } from './src/screens/SevaScreens';
 import { Top3Screen, HistoryScreen } from './src/screens/RecognitionScreens';
-import { ProfileScreen } from './src/screens/AdminProfileScreens';
+import { EditProfileScreen, ProfileScreen } from './src/screens/AdminProfileScreens';
 
 function LaunchScreen({ onReady }) {
   const [painted, setPainted] = useState(false);
@@ -43,7 +43,7 @@ const TABS = [
   { key: 'profile', labelKey: 'tab_profile', icon: 'person-outline', iconActive: 'person' },
 ];
 
-const STACK_SCREENS = ['viharDetail', 'attendance', 'notifications', 'saints', 'sevaks', 'history'];
+const STACK_SCREENS = ['viharDetail', 'attendance', 'notifications', 'saints', 'sevaks', 'history', 'editProfile'];
 
 // Two different apps behind one sign-in: members get Home / Vihar / Top 3 /
 // Profile below; admins never see those tabs — they get the separate admin
@@ -62,14 +62,18 @@ function Session({ fontsReady }) {
 function MainApp() {
   const [tab, setTab] = useState('home');
   const [stack, setStack] = useState([]); // [{name, params}]
+  const [profileSaved, setProfileSaved] = useState(false);
 
   const navigate = (name, params = {}) => {
     if (TABS.some(t => t.key === name)) {
+      if (name !== 'profile') setProfileSaved(false);
       setTab(name);
       setStack([]);
     } else if (STACK_SCREENS.includes(name)) {
+      setProfileSaved(false);
       setStack((s) => [...s, { name, params }]);
     } else {
+      setProfileSaved(false);
       setTab('home');
     }
   };
@@ -90,7 +94,7 @@ function MainApp() {
     switch (key) {
       case 'vihars': return <ViharListScreen navigate={navigate} />;
       case 'top3': return <Top3Screen />;
-      case 'profile': return <ProfileScreen navigate={navigate} />;
+      case 'profile': return <ProfileScreen navigate={navigate} savedNotice={profileSaved} onClearNotice={() => setProfileSaved(false)} />;
       default: return <HomeScreen navigate={navigate} />;
     }
   };
@@ -104,12 +108,13 @@ function MainApp() {
       case 'saints': return <SaintsScreen goBack={goBack} />;
       case 'sevaks': return <SevaksScreen goBack={goBack} />;
       case 'history': return <HistoryScreen goBack={goBack} navigate={navigate} />;
+      case 'editProfile': return <EditProfileScreen goBack={goBack} onSaved={() => { setProfileSaved(true); goBack(); }} />;
       default: return renderTab();
     }
   };
 
   return (
-    <TabShell tabs={TABS} active={tab} renderTab={renderTab} select={key => { setTab(key); setStack([]); }}>
+    <TabShell tabs={TABS} active={tab} renderTab={renderTab} select={key => { if (key !== 'profile') setProfileSaved(false); setTab(key); setStack([]); }}>
       {current ? renderStack() : null}
     </TabShell>
   );

@@ -168,8 +168,48 @@ export function createApi(directory) {
       return { token, ...snapshot(user) };
     }
     let id;
+    let updatedActor;
     if (route === 'POST /logout') {
       delete next.sessions[key];
+    } else if (route === 'POST /profile') {
+      const name = field(body.name, 'your name');
+      const city = field(body.city, 'your city');
+      check(typeof body.state === 'string' && regions.includes(body.state), 'Choose an Indian state or union territory.');
+      check(typeof body.mobile === 'string' && /^\d{10}$/.test(body.mobile), 'Enter a 10-digit mobile number.');
+      let nextPassword = null;
+      if (body.newPassword !== undefined && body.newPassword !== null && body.newPassword !== '') {
+        check(typeof body.newPassword === 'string' && body.newPassword.trim() &&
+          body.newPassword.length >= 6 && body.newPassword.length <= 128, 'Use 6–128 characters.');
+        nextPassword = body.newPassword;
+      }
+      const mobileChanged = body.mobile !== actor.mobile;
+      const passwordChanged = nextPassword !== null;
+      if (mobileChanged || passwordChanged) {
+        check(typeof body.currentPassword === 'string' && body.currentPassword.length > 0 &&
+          body.currentPassword.length <= 128, 'Enter your current password to save this change.');
+        const attemptsKey = 'profile:' + actor.id;
+        const recent = (attempts.get(attemptsKey) || []).filter(t => t > now - 60000);
+        check(recent.length < 10, 'Too many attempts. Wait one minute.', 429);
+        attempts.set(attemptsKey, [...recent, now]);
+        const stored = db.credentials[actor.id];
+        check(stored && timingSafeEqual(scryptSync(body.currentPassword, stored.salt, 32), Buffer.from(stored.hash, 'hex')),
+          'Your current password is incorrect.', 403);
+        attempts.delete(attemptsKey);
+      }
+      if (mobileChanged) {
+        check(!state.users.some(u => u.id !== actor.id && u.mobile === body.mobile),
+          'That mobile number is already used by another account.', 409);
+      }
+      updatedActor = { ...actor, name, city, state: body.state, mobile: body.mobile };
+      state.users = state.users.map(u => u.id === actor.id ? updatedActor : u);
+      if (passwordChanged) {
+        next.credentials = { ...db.credentials, [actor.id]: password(nextPassword) };
+        next.sessions = { ...db.sessions };
+        for (const [sessKey, entry] of Object.entries(next.sessions)) {
+          if (entry.userId === actor.id && sessKey !== key) delete next.sessions[sessKey];
+        }
+      }
+      id = actor.id;
     } else if (route === 'POST /vihars' || route === 'POST /vihars/edit') {
       check(canAdmin(actor.role), 'Only admins can publish Vihars.', 403);
       const data = viharData(body, state.sanghs, route === 'POST /vihars/edit');
@@ -286,7 +326,8 @@ export function createApi(directory) {
       }
     } else check(false, 'Unknown request.', 404);
     commit(next);
-    return route === 'POST /logout' ? {} : { id, ...snapshot(actor) };
+    if (updatedActor) profiles.set(updatedActor.id, updatedActor);
+    return route === 'POST /logout' ? {} : { id, ...snapshot(updatedActor || actor) };
   }
   return createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json');

@@ -93,7 +93,7 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
       )}
 
       {approved.map((v) => {
-        const done = state.attendance.some(
+        const todayRec = state.attendance.find(
           (a) => a.viharId === v.id && a.userId === currentUser.id && a.date === today
         );
         const registered = isRegistered(v.id, currentUser.id);
@@ -126,10 +126,17 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
               </Text>
             </View>
 
-            {done ? (
-              <View style={styles.doneBox}>
-                <Ionicons name="checkmark-circle" size={24} color={COLORS.green} />
-                <Text style={styles.doneText}>{t('checked_in_today')}</Text>
+            {todayRec ? (
+              <View style={[styles.doneBox, !todayRec.verified && styles.awaitingBox]}>
+                <Ionicons
+                  accessible={false}
+                  name={todayRec.verified ? 'shield-checkmark' : 'time-outline'}
+                  size={24}
+                  color={todayRec.verified ? COLORS.green : '#92400E'}
+                />
+                <Text style={[styles.doneText, !todayRec.verified && styles.awaitingText]}>
+                  {t(todayRec.verified ? 'marked_present_today' : 'checkin_awaiting_short')}
+                </Text>
               </View>
             ) : registered && v.status !== 'active' ? (
               <Text style={styles.secondary}>{t('checkin_opens_on', { date: formatDate(v.startDate, language) })}</Text>
@@ -173,12 +180,19 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
         const v = state.vihars.find((x) => x.id === a.viharId);
         return (
           <View key={a.id} style={[styles.card, styles.rowCard]}>
-            <IconCircle name="checkmark" size={46} tone="green" />
+            <IconCircle
+              name={a.verified ? 'shield-checkmark' : 'time-outline'}
+              size={46}
+              tone={a.verified ? 'green' : 'cream'}
+            />
             <View style={styles.grow}>
               <Text style={styles.rowTitle}>{v ? v.title : t('vihar_seva_word')}</Text>
               <Text style={styles.secondary}>
                 {formatDate(a.date, language)}
                 {a.punctual ? ` · ${t('on_time_word')}` : ''}
+              </Text>
+              <Text style={a.verified ? styles.historyVerified : styles.historyAwaiting}>
+                {t(a.verified ? 'marked_present_word' : 'awaiting_admin')}
               </Text>
             </View>
           </View>
@@ -627,11 +641,33 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
   },
+  awaitingBox: {
+    backgroundColor: COLORS.amberBg,
+  },
   doneText: {
     flexShrink: 1,
     fontFamily: FONTS.bold,
     fontSize: 18,
     lineHeight: 25,
     color: COLORS.green,
+  },
+  awaitingText: {
+    color: '#92400E',
+  },
+  historyVerified: {
+    flexShrink: 1,
+    fontFamily: FONTS.bold,
+    fontSize: 15,
+    lineHeight: 21,
+    color: COLORS.green,
+    marginTop: 2,
+  },
+  historyAwaiting: {
+    flexShrink: 1,
+    fontFamily: FONTS.bold,
+    fontSize: 15,
+    lineHeight: 21,
+    color: '#92400E',
+    marginTop: 2,
   },
 });

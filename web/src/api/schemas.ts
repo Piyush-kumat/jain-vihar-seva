@@ -24,6 +24,7 @@ export const viharSchema = z.object({
   distanceKm: z.number().nullish(),
   sanghId: z.string().optional(),
   createdBy: z.string().nullish(),
+  photoVersion: z.string().nullish(),
 });
 export type Vihar = z.infer<typeof viharSchema>;
 

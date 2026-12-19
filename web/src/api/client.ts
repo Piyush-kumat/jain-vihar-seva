@@ -101,8 +101,71 @@ export async function removeParticipant(token: string, viharId: string, userId: 
   }));
 }
 
+export async function uploadViharPhoto(token: string, viharId: string, dataUrl: string): Promise<Snapshot> {
+  return parse(snapshotSchema, await request('/vihars/photo', {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ viharId, dataUrl }),
+  }));
+}
+
+export async function removeViharPhoto(token: string, viharId: string): Promise<Snapshot> {
+  return parse(snapshotSchema, await request('/vihars/photo/remove', {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ viharId }),
+  }));
+}
+
+export async function fetchViharPhoto(
+  token: string,
+  viharId: string,
+  version?: string | null,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const params = new URLSearchParams({ viharId });
+  if (version) params.set('v', version);
+
+  let response: Response;
+  try {
+    response = await fetch(`${BASE}/photo?${params.toString()}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new ApiError('Cannot reach Vihar Hub. Check the API proxy and your connection.', 0);
+  }
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    let payload: unknown = {};
+    if (text) {
+      try {
+        payload = JSON.parse(text);
+      } catch {
+        payload = {};
+      }
+    }
+    throw new ApiError(messageFrom(payload, response.status), response.status);
+  }
+
+  return response.blob();
+}
+
 export async function logout(token: string): Promise<void> {
   await request('/logout', { method: 'POST', token, body: '{}' });
 }
 
-export const api = { login, fetchState, deleteVihar, withdrawRegistration, removeParticipant, logout };
+export const api = {
+  login,
+  fetchState,
+  deleteVihar,
+  withdrawRegistration,
+  removeParticipant,
+  uploadViharPhoto,
+  removeViharPhoto,
+  fetchViharPhoto,
+  logout,
+};

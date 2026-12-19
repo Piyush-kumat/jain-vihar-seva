@@ -74,3 +74,56 @@ export async function authenticate(auth, db, sql, body, signup, ip) {
   }
   return { id: signed.response.user.id, token };
 }
+
+export async function updateProfile(db, sql, actorId, sessionId, body, ip) {
+  const name = field(body.name, 'your name');
+  const city = field(body.city, 'your city');
+  check(typeof body.state === 'string' && regions.includes(body.state), 'Choose an Indian state or union territory.');
+  check(typeof body.mobile === 'string' && /^\d{10}$/.test(body.mobile), 'Enter a 10-digit mobile number.');
+  let nextPassword = null;
+  if (body.newPassword !== undefined && body.newPassword !== null && body.newPassword !== '') {
+    check(typeof body.newPassword === 'string' && body.newPassword.trim() &&
+      body.newPassword.length >= 6 && body.newPassword.length <= 128, 'Use 6–128 characters.');
+    nextPassword = body.newPassword;
+  }
+  const current = await sql(`SELECT u.mobile,p.salt,p.verifier,p.iterations FROM users u
+    JOIN account_passwords p ON p.user_id=u.id WHERE u.id=? AND u.status='approved'`, actorId).first();
+  check(current, 'Please sign in again.', 401);
+  const mobileChanged = body.mobile !== current.mobile;
+  const passwordChanged = nextPassword !== null;
+  if (mobileChanged || passwordChanged) {
+    check(typeof body.currentPassword === 'string' && body.currentPassword.length > 0 &&
+      body.currentPassword.length <= 128, 'Enter your current password to save this change.');
+    const now = Date.now();
+    const minute = Math.floor(now / 60000);
+    const limits = await Promise.all(['ip:' + ip, 'profile:' + actorId].map(async key => sql(
+      'INSERT INTO request_limits VALUES(?,1,?) ON CONFLICT(bucket) DO UPDATE SET hits=hits+1 RETURNING hits',
+      await digest(key + ':' + minute), now + 120000)));
+    const counts = await db.batch(limits);
+    check(counts[0].results[0].hits <= 30 && counts[1].results[0].hits <= 8, 'Too many attempts. Wait one minute.', 429);
+    const valid = current.iterations > 0
+      ? constantTimeEqual(await verifier(body.currentPassword, current.salt, Number(current.iterations)), current.verifier)
+      : await verifyPassword({ hash: current.verifier, password: body.currentPassword });
+    check(valid, 'Your current password is incorrect.', 403);
+  }
+  if (mobileChanged) {
+    const taken = await sql('SELECT 1 FROM users WHERE mobile=? AND id!=?', body.mobile, actorId).first();
+    check(!taken, 'That mobile number is already used by another account.', 409);
+  }
+  const writes = [
+    sql('UPDATE users SET name=?,city=?,state=?,mobile=?,updated_at=? WHERE id=?',
+      name, city, body.state, body.mobile, new Date().toISOString(), actorId),
+  ];
+  if (passwordChanged) {
+    writes.push(sql("UPDATE account_passwords SET salt='scrypt',verifier=?,iterations=0 WHERE user_id=?",
+      await hashPassword(nextPassword), actorId));
+    if (sessionId) writes.push(sql('DELETE FROM ba_session WHERE userId=? AND id!=?', actorId, sessionId));
+  } else if (mobileChanged && current.iterations > 0) {
+    writes.push(sql("UPDATE account_passwords SET salt='scrypt',verifier=?,iterations=0 WHERE user_id=? AND verifier=?",
+      await hashPassword(body.currentPassword), actorId, current.verifier));
+  }
+  if (mobileChanged || passwordChanged) {
+    writes.push(sql('DELETE FROM request_limits WHERE expires<=?', Date.now()));
+  }
+  await db.batch(writes);
+}

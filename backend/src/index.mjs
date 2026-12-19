@@ -1,4 +1,4 @@
-import { authenticate, createAuth } from './auth.mjs';
+import { authenticate, createAuth, updateProfile } from './auth.mjs';
 import { handleMaps } from './maps.mjs';
 import { check, day, field, viharData } from './rules.mjs';
 
@@ -70,7 +70,7 @@ async function handle(request, envOrDb, maybeSecret) {
   const mapRead = path === '/maps/search' || path === '/maps/reverse';
   const mapWrite = path === '/maps/resolve-url' || path === '/maps/route';
   const isMap = mapRead || mapWrite;
-  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/vihars/photo','/vihars/photo/remove','/photo','/register','/register/withdraw','/register/remove','/attendance','/attendance/admin','/saints','/maps/search','/maps/reverse','/maps/resolve-url','/maps/route'].includes(path), 'Not found.',404);
+  check(['/login','/signup','/state','/logout','/profile','/vihars','/vihars/edit','/vihars/delete','/vihars/photo','/vihars/photo/remove','/photo','/register','/register/withdraw','/register/remove','/attendance','/attendance/admin','/saints','/maps/search','/maps/reverse','/maps/resolve-url','/maps/route'].includes(path), 'Not found.',404);
   check(request.method === (read || mapRead ? 'GET' : 'POST'),'Method not allowed.',405);
   const raw = await request.text();
   // A group photo arrives as a base64 data URL, so that one route gets more room.
@@ -82,7 +82,8 @@ async function handle(request, envOrDb, maybeSecret) {
   const signingIn = path === '/login' || path === '/signup';
   const auth = signingIn ? await authenticate(identity,db,sql,body,path === '/signup',request.headers.get('CF-Connecting-IP') || 'local') : null;
   const headers = new Headers({ authorization: request.headers.get('Authorization') || '' });
-  const userId = auth?.id || (await identity.api.getSession({ headers }))?.user.id;
+  const session = signingIn ? null : await identity.api.getSession({ headers });
+  const userId = auth?.id || session?.user.id;
   check(userId,'Please sign in again.',401);
   const actor = await sql(`SELECT u.id,u.role,r.version FROM users u
     CROSS JOIN app_revision r WHERE u.id=? AND u.status='approved'`, userId).first();
@@ -95,7 +96,17 @@ async function handle(request, envOrDb, maybeSecret) {
     const photoId = fieldId(new URL(request.url).searchParams.get('viharId') || '');
     const row = await sql('SELECT mime,bytes,uploaded_at FROM vihar_photos WHERE vihar_id=?',photoId).first();
     check(row,'No photo for this Vihar.',404);
-    return new Response(row.bytes, { headers: {
+    const payload = row.bytes instanceof Uint8Array
+      ? row.bytes
+      : ArrayBuffer.isView(row.bytes)
+        ? new Uint8Array(row.bytes.buffer, row.bytes.byteOffset, row.bytes.byteLength)
+        : row.bytes instanceof ArrayBuffer
+          ? new Uint8Array(row.bytes)
+          : Array.isArray(row.bytes)
+            ? Uint8Array.from(row.bytes)
+            : null;
+    check(payload && payload.byteLength > 0, 'No photo for this Vihar.', 404);
+    return new Response(payload, { headers: {
       'Content-Type': row.mime,
       'Content-Disposition': 'inline',
       'Cache-Control': 'private, max-age=604800, immutable',
@@ -107,6 +118,10 @@ async function handle(request, envOrDb, maybeSecret) {
     return json({});
   }
   let id;
+  if (path === '/profile') {
+    await updateProfile(db, sql, actor.id, session?.session?.id, body, request.headers.get('CF-Connecting-IP') || 'local');
+    id = actor.id;
+  }
   if (path === '/vihars/photo' || path === '/vihars/photo/remove') {
     check(admin(actor.role),'Only admins can change the group photo.',403);
     id = fieldId(body.viharId);
@@ -251,7 +266,8 @@ export default {
       if (/UNIQUE constraint failed/.test(error.message)) {
         const path = new URL(request.url).pathname;
         return json({ error: ({ '/register':'You are already registered.', '/attendance':'Already checked in today.',
-          '/signup':'That number is already in use. Sign in instead.' })[path] || 'This Vihar already exists.' },409);
+          '/signup':'That number is already in use. Sign in instead.',
+          '/profile':'That mobile number is already used by another account.' })[path] || 'This Vihar already exists.' },409);
       }
       return json({error:'Could not process this request.'},500);
     }

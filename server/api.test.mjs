@@ -450,3 +450,98 @@ test('Members can withdraw and admins can remove participants with persistence',
   assert.deepEqual(persisted.state.registrations.filter(r => r.viharId === id).map(r => r.userId), [admin.currentUserId]);
   assert.equal(persisted.state.attendance.filter(a => a.viharId === id && a.userId === member.currentUserId).length, 0);
 });
+
+test('Signed-in users can edit their profile details, mobile number and password', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vrhub-profile-'));
+  let server;
+  async function start() {
+    server = createApi(dir);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  }
+  const stop = () => new Promise(resolve => server.close(resolve));
+  await start();
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function call(path, token, data, status = 200) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/' + path, {
+      method: data ? 'POST' : 'GET',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, path + ' ' + (result.error || ''));
+    return result;
+  }
+
+  const initial = { name: 'Kiran Doshi', mobile: '8000000401', pin: 'Initial123', city: 'Pune', state: 'Maharashtra' };
+  const user = await call('signup', null, initial);
+  const secondDevice = await call('login', null, { mobile: initial.mobile, password: initial.pin });
+  const other = await call('signup', null, { name: 'Other Member', mobile: '8000000402', pin: 'OtherPass1', city: 'Mumbai', state: 'Maharashtra' });
+
+  await call('profile', null, { name: 'Kiran', city: 'Pune', state: 'Maharashtra', mobile: initial.mobile }, 401);
+  await call('profile', user.token, { name: '  ', city: 'Pune', state: 'Maharashtra', mobile: initial.mobile }, 400);
+  await call('profile', user.token, { name: 'Kiran', city: ' ', state: 'Maharashtra', mobile: initial.mobile }, 400);
+  await call('profile', user.token, { name: 'Kiran', city: 'Pune', state: 'Nowhere', mobile: initial.mobile }, 400);
+  await call('profile', user.token, { name: 'Kiran', city: 'Pune', state: 'Maharashtra', mobile: '999' }, 400);
+  await call('profile', user.token, { name: 'Kiran', city: 'Pune', state: 'Maharashtra', mobile: initial.mobile, newPassword: '123', currentPassword: initial.pin }, 400);
+
+  const poll = tag => fetch('http://127.0.0.1:' + server.address().port + '/state', {
+    headers: { Authorization: 'Bearer ' + other.token, ...(tag && { 'If-None-Match': tag }) },
+  });
+  const firstPoll = await poll();
+  const tag = firstPoll.headers.get('etag');
+  await firstPoll.text();
+
+  const updated = await call('profile', user.token, {
+    name: '  Kiran Shah  ', city: '  Ahmedabad  ', state: 'Gujarat', mobile: initial.mobile,
+    role: 'Super Admin',
+  });
+  assert.equal(updated.id, user.currentUserId);
+  const me = updated.state.users.find(u => u.id === user.currentUserId);
+  assert.equal(me.name, 'Kiran Shah');
+  assert.equal(me.city, 'Ahmedabad');
+  assert.equal(me.state, 'Gujarat');
+  assert.equal(me.mobile, initial.mobile);
+  assert.equal(me.role, 'Vihar Sevak');
+
+  const changedPoll = await poll(tag);
+  assert.equal(changedPoll.status, 200);
+  assert.notEqual(changedPoll.headers.get('etag'), tag);
+  await changedPoll.text();
+
+  // Changing mobile requires currentPassword and rejects numbers owned by other accounts.
+  await call('profile', user.token, { name: 'Kiran Shah', city: 'Ahmedabad', state: 'Gujarat', mobile: '8000000403' }, 400);
+  await call('profile', user.token, { name: 'Kiran Shah', city: 'Ahmedabad', state: 'Gujarat', mobile: '8000000403', currentPassword: 'WrongPassword' }, 403);
+  await call('profile', user.token, { name: 'Kiran Shah', city: 'Ahmedabad', state: 'Gujarat', mobile: '8000000402', currentPassword: initial.pin }, 409);
+  const mobileChanged = await call('profile', user.token, {
+    name: 'Kiran Shah', city: 'Ahmedabad', state: 'Gujarat', mobile: '8000000403', currentPassword: initial.pin,
+  });
+  assert.equal(mobileChanged.state.users.find(u => u.id === user.currentUserId).mobile, '8000000403');
+  await call('login', null, { mobile: initial.mobile, password: initial.pin }, 403);
+  const signedWithNewMobile = await call('login', null, { mobile: '8000000403', password: initial.pin });
+  assert.equal(signedWithNewMobile.currentUserId, user.currentUserId);
+
+  // Changing password keeps the current session, revokes other sessions, and survives restart.
+  await call('profile', user.token, { name: 'Kiran Shah', city: 'Ahmedabad', state: 'Gujarat', mobile: '8000000403', newPassword: 'UpdatedPass9' }, 400);
+  await call('profile', user.token, { name: 'Kiran Shah', city: 'Ahmedabad', state: 'Gujarat', mobile: '8000000403', newPassword: 'UpdatedPass9', currentPassword: 'WrongPassword' }, 403);
+  await call('profile', user.token, {
+    name: 'Kiran Shah', city: 'Ahmedabad', state: 'Gujarat', mobile: '8000000403',
+    newPassword: 'UpdatedPass9', currentPassword: initial.pin,
+  });
+  await call('state', user.token);
+  await call('state', secondDevice.token, undefined, 401);
+  await call('state', signedWithNewMobile.token, undefined, 401);
+  await call('login', null, { mobile: '8000000403', password: initial.pin }, 403);
+
+  await stop();
+  await start();
+  const relogin = await call('login', null, { mobile: '8000000403', password: 'UpdatedPass9' });
+  assert.equal(relogin.currentUserId, user.currentUserId);
+  const persistedMe = relogin.state.users.find(u => u.id === user.currentUserId);
+  assert.equal(persistedMe.name, 'Kiran Shah');
+  assert.equal(persistedMe.city, 'Ahmedabad');
+  assert.equal(persistedMe.state, 'Gujarat');
+  assert.equal(persistedMe.mobile, '8000000403');
+});

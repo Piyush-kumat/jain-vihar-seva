@@ -46,6 +46,15 @@ export const roleBadgeColor = (role) => {
 export const initials = (name = '') =>
   name.split(' ').filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
 
+// Pasted numbers often arrive as +91… / 91… / 0…; strip the trunk prefix
+// before truncating, or the first 10 digits would be the wrong number.
+export const normalizeMobile = (text) => {
+  let digits = String(text || '').replace(/\D/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  return digits.slice(0, 10);
+};
+
 const DATE_LOCALES = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' };
 
 export const formatDate = (iso, lang = 'en') => {

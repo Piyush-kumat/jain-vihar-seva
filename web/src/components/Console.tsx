@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api, ApiError } from '../api/client';
 import { snapshotKey } from '../api/keys';
 import type { Vihar } from '../api/schemas';
@@ -38,11 +38,11 @@ function Stat({ label, value, hint, accent = false }: { label: string; value: nu
         accent ? 'border-brand/25 bg-gradient-to-br from-white to-cream-deep' : 'border-line bg-white'
       }`}
     >
-      <p className="text-[9.5px] font-bold uppercase tracking-[0.16em] text-faint">{label}</p>
+      <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-faint">{label}</p>
       <p className={`mt-2 font-display text-[26px] leading-none tabular-nums ${accent ? 'text-brand-deep' : 'text-ink'}`}>
         {value}
       </p>
-      <p className="mt-1.5 text-[10.5px] text-faint">{hint}</p>
+      <p className="mt-1.5 text-[11.5px] text-faint">{hint}</p>
     </div>
   );
 }
@@ -91,6 +91,24 @@ export default function Console({ session }: { session: Session }) {
     },
   });
 
+  const uploadPhoto = useMutation({
+    mutationFn: ({ viharId, dataUrl }: { viharId: string; viharTitle: string; dataUrl: string }) =>
+      api.uploadViharPhoto(session.token, viharId, dataUrl),
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(snapshotKey, data);
+      setNotice(`Group photo updated for “${variables.viharTitle}”.`);
+    },
+  });
+
+  const removePhoto = useMutation({
+    mutationFn: ({ viharId }: { viharId: string; viharTitle: string }) =>
+      api.removeViharPhoto(session.token, viharId),
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(snapshotKey, data);
+      setNotice(`Group photo removed from “${variables.viharTitle}”.`);
+    },
+  });
+
   const signOut = useMutation({
     mutationFn: () => api.logout(session.token),
     onSettled: () => {
@@ -99,17 +117,23 @@ export default function Console({ session }: { session: Session }) {
     },
   });
 
+  const handleSessionExpired = useCallback(() => {
+    queryClient.clear();
+    clear();
+  }, [queryClient, clear]);
+
   const expired =
     (snapshotQuery.error instanceof ApiError && snapshotQuery.error.status === 401) ||
     (remove.error instanceof ApiError && remove.error.status === 401) ||
     (removeParticipant.error instanceof ApiError && removeParticipant.error.status === 401) ||
-    (withdraw.error instanceof ApiError && withdraw.error.status === 401);
+    (withdraw.error instanceof ApiError && withdraw.error.status === 401) ||
+    (uploadPhoto.error instanceof ApiError && uploadPhoto.error.status === 401) ||
+    (removePhoto.error instanceof ApiError && removePhoto.error.status === 401);
 
   useEffect(() => {
     if (!expired) return;
-    queryClient.clear();
-    clear();
-  }, [expired, queryClient, clear]);
+    handleSessionExpired();
+  }, [expired, handleSessionExpired]);
 
   useEffect(() => {
     if (!notice) return;
@@ -160,6 +184,26 @@ export default function Console({ session }: { session: Session }) {
       ? 'Could not update participants.'
       : null;
 
+  const photoBusy = uploadPhoto.isPending || removePhoto.isPending;
+  const photoMutationError = uploadPhoto.error ?? removePhoto.error;
+  const photoError = photoMutationError instanceof ApiError
+    ? photoMutationError.message
+    : photoMutationError
+      ? 'Could not update the group photo.'
+      : null;
+
+  const resetRemoveParticipant = removeParticipant.reset;
+  const resetWithdraw = withdraw.reset;
+  const resetUploadPhoto = uploadPhoto.reset;
+  const resetRemovePhoto = removePhoto.reset;
+
+  const clearRosterErrors = useCallback(() => {
+    resetRemoveParticipant();
+    resetWithdraw();
+    resetUploadPhoto();
+    resetRemovePhoto();
+  }, [resetRemoveParticipant, resetWithdraw, resetUploadPhoto, resetRemovePhoto]);
+
   const closeDialog = () => {
     if (remove.isPending) return;
     setPendingDelete(null);
@@ -167,27 +211,45 @@ export default function Console({ session }: { session: Session }) {
   };
 
   const openRosterDialog = (viharId: string) => {
-    removeParticipant.reset();
-    withdraw.reset();
+    clearRosterErrors();
     setActiveRosterViharId(viharId);
   };
 
   const closeRosterDialog = () => {
-    if (rosterBusy) return;
+    if (rosterBusy || photoBusy) return;
     setActiveRosterViharId(null);
-    removeParticipant.reset();
-    withdraw.reset();
+    clearRosterErrors();
   };
+
+  const uploadPhotoMutate = uploadPhoto.mutate;
+  const handleUploadPhoto = useCallback(
+    (dataUrl: string) => {
+      if (!activeRosterVihar) return;
+      resetRemovePhoto();
+      uploadPhotoMutate({
+        viharId: activeRosterVihar.id,
+        viharTitle: activeRosterVihar.title,
+        dataUrl,
+      });
+    },
+    [activeRosterVihar, resetRemovePhoto, uploadPhotoMutate],
+  );
 
   return (
     <div className="min-h-[calc(100dvh-6px)]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-ink focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white"
+      >
+        Skip to content
+      </a>
       <header className="sticky top-0 z-30 border-b border-line/70 bg-cream-light/85 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-5">
           <Brand />
           <div className="flex items-center gap-2 sm:gap-3">
             <div className="hidden text-right sm:block">
               <p className="text-[13px] font-semibold leading-tight text-ink">{user.name}</p>
-              <p className="text-[10.5px] text-faint">{user.role}</p>
+              <p className="text-[11px] text-faint">{user.role}</p>
             </div>
             <span
               className="grid size-9 shrink-0 place-items-center rounded-full bg-ink text-[11px] font-bold text-white"
@@ -199,7 +261,7 @@ export default function Console({ session }: { session: Session }) {
               type="button"
               onClick={() => signOut.mutate()}
               disabled={signOut.isPending}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1.5 text-[11.5px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep disabled:opacity-60"
+              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-[12px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep disabled:opacity-60 sm:min-h-9 sm:px-2.5 sm:text-[11.5px]"
             >
               <LogoutIcon className="size-3.5" />
               {signOut.isPending ? 'Signing out…' : 'Sign out'}
@@ -208,11 +270,11 @@ export default function Console({ session }: { session: Session }) {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 pb-14 pt-6 sm:px-5 sm:pt-7">
+      <main id="main-content" className="mx-auto max-w-6xl px-4 pb-14 pt-6 sm:px-5 sm:pt-7">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="eyebrow">Vihar control room</p>
-            <h1 className="mt-1 font-display text-[28px] leading-tight tracking-tight text-ink sm:text-[32px]">
+            <h1 className="mt-1 text-balance font-display text-[28px] leading-tight tracking-tight text-ink sm:text-[32px]">
               Vihars
             </h1>
             <p className="mt-1 text-[12.5px] text-faint">
@@ -223,9 +285,9 @@ export default function Console({ session }: { session: Session }) {
             type="button"
             onClick={() => void snapshotQuery.refetch()}
             disabled={snapshotQuery.isFetching}
-            className="inline-flex items-center gap-2 rounded-xl border border-line bg-white px-3 py-2 text-[12.5px] font-semibold text-muted shadow-sm transition hover:border-brand/30 hover:text-brand-deep disabled:opacity-60"
+            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-line bg-white px-3.5 py-2 text-[12.5px] font-semibold text-muted shadow-sm transition hover:border-brand/30 hover:text-brand-deep disabled:opacity-60 sm:min-h-9 sm:px-3"
           >
-            <RefreshIcon className={`size-3.5 ${snapshotQuery.isFetching ? 'animate-spin' : ''}`} />
+            <RefreshIcon className={`size-3.5 ${snapshotQuery.isFetching ? 'motion-safe:animate-spin' : ''}`} />
             {snapshotQuery.isFetching ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
@@ -250,20 +312,25 @@ export default function Console({ session }: { session: Session }) {
           <div className="flex flex-col gap-3 border-b border-line/70 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div className="flex items-center gap-2">
               <h2 className="font-display text-[15px] text-ink">Vihar directory</h2>
-              <span className="rounded-full bg-cream-deep px-2 py-0.5 text-[10.5px] font-bold tabular-nums text-brand-deep">
+              <span
+                aria-live="polite"
+                className="rounded-full bg-cream-deep px-2 py-0.5 text-[11px] font-bold tabular-nums text-brand-deep"
+              >
                 {visible.length}
               </span>
-              {snapshotQuery.isFetching && <span className="text-[10.5px] text-faint">syncing…</span>}
+              {snapshotQuery.isFetching && <span className="text-[11px] text-faint">syncing…</span>}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="relative min-w-[170px] flex-1 sm:flex-none">
                 <span className="sr-only">Search Vihars</span>
-                <SearchIcon className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-faint" />
+                <SearchIcon className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-faint sm:left-2.5 sm:size-3.5" />
                 <input
+                  type="search"
+                  autoComplete="off"
                   value={query}
                   onChange={event => setQuery(event.target.value)}
                   placeholder="Search Vihar or route"
-                  className="field-input h-9 w-full py-0 pl-8 text-[12.5px] sm:w-56"
+                  className="field-input min-h-11 w-full py-0 pl-9 sm:h-9 sm:min-h-0 sm:w-56 sm:pl-8 sm:text-[12.5px]"
                 />
               </label>
               <label className="relative">
@@ -271,7 +338,7 @@ export default function Console({ session }: { session: Session }) {
                 <select
                   value={status}
                   onChange={event => setStatus(event.target.value as StatusFilter)}
-                  className="field-input h-9 w-[132px] cursor-pointer py-0 pr-7 text-[12.5px]"
+                  className="field-input min-h-11 w-[148px] cursor-pointer py-0 pr-7 sm:h-9 sm:min-h-0 sm:w-[132px] sm:text-[12.5px]"
                 >
                   <option value="all">All statuses</option>
                   <option value="active">Active</option>
@@ -313,7 +380,7 @@ export default function Console({ session }: { session: Session }) {
                     <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[152px]">Dates</th>
                     <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[104px]">Status</th>
                     <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[88px]">Sevaks</th>
-                    <th scope="col" className="w-[60px] px-3 py-2.5 text-right font-bold sm:w-[128px] sm:px-5">Action</th>
+                    <th scope="col" className="w-[68px] px-3 py-2.5 text-right font-bold sm:w-[128px] sm:px-5">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line/50">
@@ -332,9 +399,9 @@ export default function Console({ session }: { session: Session }) {
                             type="button"
                             aria-label={`Manage sevaks for ${vihar.title}`}
                             onClick={() => openRosterDialog(vihar.id)}
-                            className="inline-flex items-center gap-1 rounded-full border border-line bg-cream-light px-2.5 py-0.5 text-[10.5px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep"
+                            className="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-cream-light px-3 py-1 text-[11px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep sm:min-h-8"
                           >
-                            <UsersIcon className="size-3" />
+                            <UsersIcon className="size-3.5" />
                             <span>Sevaks</span>
                           </button>
                         </div>
@@ -351,7 +418,7 @@ export default function Console({ session }: { session: Session }) {
                           aria-label={`Manage sevaks for ${vihar.title}`}
                           title={`Manage sevaks for ${vihar.title}`}
                           onClick={() => openRosterDialog(vihar.id)}
-                          className="inline-flex items-center justify-end gap-1.5 rounded-lg border border-transparent px-2 py-1 font-semibold tabular-nums text-ink transition hover:border-line hover:bg-cream-light hover:text-brand-deep"
+                          className="inline-flex min-h-11 items-center justify-end gap-1.5 rounded-lg border border-transparent px-2 py-1 font-semibold tabular-nums text-ink transition hover:border-line hover:bg-cream-light hover:text-brand-deep sm:min-h-8"
                         >
                           <UsersIcon className="size-3.5 text-faint" />
                           <span>{participantCount(vihar, registrations)}</span>
@@ -369,8 +436,8 @@ export default function Console({ session }: { session: Session }) {
                           }}
                           className={
                             isSuperAdmin
-                              ? 'inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] font-semibold text-red transition hover:border-red/25 hover:bg-red-bg'
-                              : 'inline-flex cursor-not-allowed items-center gap-1.5 rounded-lg border border-line/70 px-2.5 py-1.5 text-[11.5px] font-semibold text-faint/60'
+                              ? 'inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] font-semibold text-red transition hover:border-red/25 hover:bg-red-bg sm:min-h-8 sm:min-w-0'
+                              : 'inline-flex min-h-11 min-w-11 cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-line/70 px-2.5 py-1.5 text-[11.5px] font-semibold text-faint/60 sm:min-h-8 sm:min-w-0'
                           }
                         >
                           {isSuperAdmin ? <TrashIcon className="size-3.5" /> : <LockIcon className="size-3.5" />}
@@ -409,6 +476,8 @@ export default function Console({ session }: { session: Session }) {
 
       {activeRosterVihar && (
         <ParticipantsDialog
+          key={activeRosterVihar.id}
+          token={session.token}
           vihar={activeRosterVihar}
           participants={activeParticipants}
           totalCount={participantCount(activeRosterVihar, registrations)}
@@ -416,6 +485,8 @@ export default function Console({ session }: { session: Session }) {
           canManage={canManage}
           busy={rosterBusy}
           error={rosterError}
+          photoBusy={photoBusy}
+          photoError={photoError}
           onClose={closeRosterDialog}
           onRemove={(userId, userName) => {
             withdraw.reset();
@@ -433,6 +504,16 @@ export default function Console({ session }: { session: Session }) {
               viharTitle: activeRosterVihar.title,
             });
           }}
+          onUploadPhoto={handleUploadPhoto}
+          onRemovePhoto={() => {
+            uploadPhoto.reset();
+            removePhoto.mutate({
+              viharId: activeRosterVihar.id,
+              viharTitle: activeRosterVihar.title,
+            });
+          }}
+          onClearErrors={clearRosterErrors}
+          onSessionExpired={handleSessionExpired}
         />
       )}
 
