@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vihar Hub",
     "slug": "jain-vihar-seva",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/vihar-hub.png",
@@ -10,12 +10,12 @@
       "**/*"
     ],
     "android": {
-      "versionCode": 6,
+      "versionCode": 7,
       "package": "com.piyushkumat.jainviharseva",
       "softwareKeyboardLayoutMode": "resize"
     },
     "ios": {
-      "buildNumber": "6",
+      "buildNumber": "7",
       "supportsTablet": true,
       "bundleIdentifier": "com.piyushkumat.jainviharseva",
       "infoPlist": {
