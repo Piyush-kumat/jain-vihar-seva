@@ -5,6 +5,7 @@ type User = {
   name: string;
   role: string;
   mobile?: string;
+  city?: string;
 };
 
 type Vihar = {
@@ -17,13 +18,31 @@ type Vihar = {
   status?: string;
   participants?: number;
   distanceKm?: number | null;
+  createdBy?: string | null;
+};
+
+type Registration = {
+  id?: string;
+  viharId: string;
+  userId: string;
+  createdAt?: string;
+};
+
+type Attendance = {
+  id?: string;
+  viharId: string;
+  userId: string;
+  date: string;
+  verified?: boolean;
+  punctual?: boolean;
 };
 
 const TOKEN = 'test-session-token';
 
 const USERS: User[] = [
-  { id: 'u-admin', name: 'Asha Shah', role: 'Super Admin', mobile: '9876543210' },
-  { id: 'u-seva', name: 'Rohan Mehta', role: 'Seva Coordinator', mobile: '9876500001' },
+  { id: 'u-admin', name: 'Asha Shah', role: 'Super Admin', mobile: '9876543210', city: 'Pune' },
+  { id: 'u-seva', name: 'Rohan Mehta', role: 'Seva Coordinator', mobile: '9876500001', city: 'Mumbai' },
+  { id: 'u-sevak', name: 'Meera Jain', role: 'Sevak', mobile: '9876500002', city: 'Nashik' },
 ];
 
 const VIHARS: Vihar[] = [
@@ -37,6 +56,7 @@ const VIHARS: Vihar[] = [
     status: 'active',
     participants: 128,
     distanceKm: 210,
+    createdBy: 'u-admin',
   },
   {
     id: 'v-2',
@@ -48,6 +68,7 @@ const VIHARS: Vihar[] = [
     status: 'planned',
     participants: 64,
     distanceKm: 95,
+    createdBy: 'u-admin',
   },
   {
     id: 'v-3',
@@ -59,14 +80,34 @@ const VIHARS: Vihar[] = [
     status: 'completed',
     participants: 42,
     distanceKm: 130,
+    createdBy: 'u-admin',
   },
+];
+
+const REGISTRATIONS: Registration[] = [
+  { id: 'r-1', viharId: 'v-1', userId: 'u-admin' },
+  { id: 'r-2', viharId: 'v-1', userId: 'u-seva' },
+  { id: 'r-3', viharId: 'v-1', userId: 'u-sevak' },
+  { id: 'r-4', viharId: 'v-2', userId: 'u-admin' },
+  { id: 'r-5', viharId: 'v-2', userId: 'u-seva' },
+  { id: 'r-6', viharId: 'v-3', userId: 'u-admin' },
+  { id: 'r-7', viharId: 'v-3', userId: 'u-seva' },
+];
+
+const ATTENDANCE: Attendance[] = [
+  { id: 'a-1', viharId: 'v-1', userId: 'u-sevak', date: '2026-12-17', verified: true },
 ];
 
 type MockOptions = {
   userId?: string;
+  users?: User[];
   vihars?: Vihar[];
+  registrations?: Registration[];
+  attendance?: Attendance[];
   loginError?: { status: number; message: string };
   deleteError?: { status: number; message: string };
+  removeError?: { status: number; message: string };
+  withdrawError?: { status: number; message: string };
 };
 
 type MockApi = {
@@ -75,16 +116,20 @@ type MockApi = {
     stateCalls: number;
     logoutCalls: number;
     deleteCalls: Array<{ viharId: string; authorization: string | null }>;
+    removeCalls: Array<{ viharId: string; userId: string; authorization: string | null }>;
+    withdrawCalls: Array<{ viharId: string; authorization: string | null }>;
     lastLoginBody: { mobile?: string; password?: string } | null;
     vihars: Vihar[];
+    registrations: Registration[];
+    attendance: Attendance[];
   };
   snapshot: () => {
     currentUserId: string;
     state: {
       users: User[];
       vihars: Vihar[];
-      registrations: unknown[];
-      attendance: unknown[];
+      registrations: Registration[];
+      attendance: Attendance[];
       announcements: unknown[];
       saints: unknown[];
       sanghs: Array<{ id: string; name: string; city?: string }>;
@@ -99,16 +144,20 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> 
       stateCalls: 0,
       logoutCalls: 0,
       deleteCalls: [],
+      removeCalls: [],
+      withdrawCalls: [],
       lastLoginBody: null,
       vihars: (options.vihars ?? VIHARS).map(vihar => ({ ...vihar })),
+      registrations: (options.registrations ?? REGISTRATIONS).map(reg => ({ ...reg })),
+      attendance: (options.attendance ?? ATTENDANCE).map(att => ({ ...att })),
     },
     snapshot: () => ({
       currentUserId: options.userId ?? 'u-admin',
       state: {
-        users: USERS,
+        users: options.users ?? USERS,
         vihars: mock.state.vihars,
-        registrations: [],
-        attendance: [],
+        registrations: mock.state.registrations,
+        attendance: mock.state.attendance,
         announcements: [],
         saints: [],
         sanghs: [{ id: 's-1', name: 'Pune Sangh', city: 'Pune' }],
@@ -153,7 +202,56 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> 
         return route.fulfill(json(options.deleteError.status, { error: options.deleteError.message }));
       }
       mock.state.vihars = mock.state.vihars.filter(vihar => vihar.id !== body.viharId);
+      mock.state.registrations = mock.state.registrations.filter(reg => reg.viharId !== body.viharId);
+      mock.state.attendance = mock.state.attendance.filter(att => att.viharId !== body.viharId);
       return route.fulfill(json(200, mock.snapshot()));
+    }
+
+    if (path === '/register/remove' && method === 'POST') {
+      const body = request.postDataJSON() as { viharId: string; userId: string };
+      mock.state.removeCalls.push({ viharId: body.viharId, userId: body.userId, authorization });
+      if (options.removeError) {
+        return route.fulfill(json(options.removeError.status, { error: options.removeError.message }));
+      }
+      const before = mock.state.registrations.length;
+      mock.state.registrations = mock.state.registrations.filter(
+        reg => !(reg.viharId === body.viharId && reg.userId === body.userId),
+      );
+      mock.state.attendance = mock.state.attendance.filter(
+        att => !(att.viharId === body.viharId && att.userId === body.userId),
+      );
+      if (mock.state.registrations.length < before) {
+        mock.state.vihars = mock.state.vihars.map(vihar =>
+          vihar.id === body.viharId && typeof vihar.participants === 'number'
+            ? { ...vihar, participants: Math.max(0, vihar.participants - 1) }
+            : vihar,
+        );
+      }
+      return route.fulfill(json(200, { ...mock.snapshot(), id: body.viharId }));
+    }
+
+    if (path === '/register/withdraw' && method === 'POST') {
+      const body = request.postDataJSON() as { viharId: string };
+      mock.state.withdrawCalls.push({ viharId: body.viharId, authorization });
+      if (options.withdrawError) {
+        return route.fulfill(json(options.withdrawError.status, { error: options.withdrawError.message }));
+      }
+      const currentUserId = options.userId ?? 'u-admin';
+      const before = mock.state.registrations.length;
+      mock.state.registrations = mock.state.registrations.filter(
+        reg => !(reg.viharId === body.viharId && reg.userId === currentUserId),
+      );
+      mock.state.attendance = mock.state.attendance.filter(
+        att => !(att.viharId === body.viharId && att.userId === currentUserId),
+      );
+      if (mock.state.registrations.length < before) {
+        mock.state.vihars = mock.state.vihars.map(vihar =>
+          vihar.id === body.viharId && typeof vihar.participants === 'number'
+            ? { ...vihar, participants: Math.max(0, vihar.participants - 1) }
+            : vihar,
+        );
+      }
+      return route.fulfill(json(200, { ...mock.snapshot(), id: body.viharId }));
     }
 
     if (path === '/logout' && method === 'POST') {
@@ -392,6 +490,144 @@ test.describe('Admin console', () => {
     expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
 
     await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
+  });
+
+  test('allows an admin to open the roster and remove a participant after confirmation', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('128 sevaks');
+    await expect(dialog).toContainText('Asha Shah');
+    await expect(dialog).toContainText('Rohan Mehta');
+    await expect(dialog).toContainText('Meera Jain');
+    await expect(dialog).toContainText('Verified');
+
+    await dialog.getByRole('button', { name: 'Remove Rohan Mehta' }).click();
+    await expect(dialog).toContainText('Any check-ins for this Vihar will also be removed.');
+    await dialog.getByRole('button', { name: 'Confirm remove' }).click();
+
+    await expect(dialog).not.toContainText('Rohan Mehta');
+    await expect(dialog).toContainText('127 sevaks');
+    await expect(page.getByRole('status')).toContainText('“Rohan Mehta” was removed from “Sunrise Yatra”.');
+    expect(mock.state.removeCalls).toEqual([
+      { viharId: 'v-1', userId: 'u-seva', authorization: `Bearer ${TOKEN}` },
+    ]);
+
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(viharRow(page, 'Sunrise Yatra')).toContainText('127');
+  });
+
+  test('protects the organiser row and makes completed Vihar rosters read-only', async ({ page }) => {
+    await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const activeDialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(activeDialog).toBeVisible();
+
+    const organiserRow = activeDialog.getByRole('listitem').filter({ hasText: 'Asha Shah' });
+    await expect(organiserRow).toContainText('Organiser');
+    await expect(organiserRow.getByRole('button')).toHaveCount(0);
+    await expect(activeDialog.getByRole('button', { name: 'Remove Asha Shah' })).toHaveCount(0);
+
+    await page.keyboard.press('Escape');
+    await expect(activeDialog).toHaveCount(0);
+
+    await viharRow(page, 'Winter Sangh').getByRole('button', { name: 'Manage sevaks for Winter Sangh' }).click();
+    const completedDialog = page.getByRole('dialog', { name: 'Winter Sangh' });
+    await expect(completedDialog).toBeVisible();
+    await expect(completedDialog).toContainText('This Vihar has ended. Its roster is read-only.');
+    await expect(completedDialog).toContainText('Rohan Mehta');
+    await expect(completedDialog.getByRole('button', { name: /^Remove / })).toHaveCount(0);
+    await expect(completedDialog.getByRole('button', { name: 'Withdraw' })).toHaveCount(0);
+  });
+
+  test('shows the remove error inside the participants dialog and keeps the participant', async ({ page }) => {
+    const mock = await mockApi(page, {
+      removeError: { status: 500, message: 'Could not remove sevak right now.' },
+    });
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+
+    await dialog.getByRole('button', { name: 'Remove Rohan Mehta' }).click();
+    await dialog.getByRole('button', { name: 'Confirm remove' }).click();
+
+    await expect(dialog.getByRole('alert')).toHaveText('Could not remove sevak right now.');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Rohan Mehta');
+    expect(mock.state.removeCalls).toHaveLength(1);
+  });
+
+  test('allows a non-admin participant to self-withdraw without removing others', async ({ page }) => {
+    const mock = await mockApi(page, { userId: 'u-seva' });
+    await page.goto('/');
+    await signIn(page, '9876500001', 'seva-password');
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+
+    await expect(dialog.getByRole('button', { name: /^Remove / })).toHaveCount(0);
+    const selfRow = dialog.getByRole('listitem').filter({ hasText: 'Rohan Mehta' });
+    await expect(selfRow).toContainText('You');
+
+    await selfRow.getByRole('button', { name: 'Withdraw' }).click();
+    await dialog.getByRole('button', { name: 'Confirm withdraw' }).click();
+
+    await expect(dialog).not.toContainText('Rohan Mehta');
+    await expect(dialog).toContainText('127 sevaks');
+    await expect(page.getByRole('status')).toContainText('You withdrew from “Sunrise Yatra”.');
+    expect(mock.state.withdrawCalls).toEqual([{ viharId: 'v-1', authorization: `Bearer ${TOKEN}` }]);
+  });
+
+  test('keeps the participants dialog within a mobile viewport without horizontal overflow', async ({ page, isMobile }) => {
+    test.skip(!isMobile, 'mobile-only layout check');
+    await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+
+    const checkFits = async () => {
+      const viewport = page.viewportSize();
+      const box = await dialog.boundingBox();
+      expect(viewport).not.toBeNull();
+      expect(box).not.toBeNull();
+      if (!viewport || !box) return;
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
+      expect(box.y + box.height).toBeLessThanOrEqual(viewport.height);
+
+      const pageOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(pageOverflow, 'page overflows horizontally while participants dialog is open').toBeLessThanOrEqual(0);
+
+      const dialogOverflow = await dialog.evaluate(element => element.scrollWidth - element.clientWidth);
+      expect(dialogOverflow, 'participants dialog overflows horizontally').toBeLessThanOrEqual(0);
+    };
+
+    await checkFits();
+
+    await dialog.getByRole('button', { name: 'Remove Rohan Mehta' }).click();
+    await expect(dialog.getByRole('button', { name: 'Confirm remove' })).toBeVisible();
+    await checkFits();
+
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await dialog.getByRole('button', { name: 'Close' }).click();
     await expect(dialog).toHaveCount(0);
   });
 });

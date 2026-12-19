@@ -1,11 +1,11 @@
 import { RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import React, { useState } from 'react';
-import { View, StyleSheet, Pressable } from 'react-native';
+import { Alert, View, StyleSheet, Pressable } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, canAdmin, formatDate, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
-import { Avatar, EmptyState, PrimaryButton } from '../components/ui';
+import { Avatar, EmptyState, PrimaryButton, SecondaryButton } from '../components/ui';
 import { Page, RouteCard } from '../components/Accessible';
 import { downloadPhotoToGallery } from '../services/media';
 import { AuthedImage } from '../components/AuthedImage';
@@ -61,7 +61,7 @@ export function ViharListScreen({ navigate }) {
 
 // Screen 3 - Vihar Details
 export function ViharDetailScreen({ viharId, navigate, goBack }) {
-  const { state, currentUser, userById, sanghById, registerForVihar, isRegistered, markAttendance,
+  const { state, currentUser, userById, sanghById, registerForVihar, withdrawRegistration, isRegistered, markAttendance,
     photoSource, t, language } = useApp();
   const v = state.vihars.find((x) => x.id === viharId && x.approvalStatus === 'approved');
   const [feedback, setFeedback] = useState(null);
@@ -95,14 +95,31 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
   const sevaks = state.registrations.filter(r => r.viharId === v.id).map(r => userById(r.userId)).filter(Boolean);
   const totalKm = v.distanceKm;
   const todayAtt = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
+  const hasVerifiedAtt = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.verified);
   const isErrorMsg = feedback && !feedback.ok;
+  const isOkMsg = feedback && feedback.ok && !feedback.busy && !!feedback.message;
 
   const admin = canAdmin(currentUser.role);
   const isOrganiser = !!v.createdBy && v.createdBy === currentUser.id;
   const ended = v.status === 'completed';
   async function act(action) {
     setFeedback({ busy: true, ok: true });
-    setFeedback(await action(v.id));
+    const res = await action(v.id);
+    setFeedback(res.ok ? null : res);
+  }
+  function confirmWithdraw() {
+    Alert.alert(t('withdraw_title'), t('withdraw_confirm', { name: v.title }), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('withdraw_confirm_btn'),
+        style: 'destructive',
+        onPress: async () => {
+          setFeedback({ busy: true, ok: true });
+          const res = await withdrawRegistration(v.id);
+          setFeedback(res.ok ? { ok: true, message: t('withdrawn_msg') } : res);
+        },
+      },
+    ]);
   }
 
   return (
@@ -137,6 +154,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
 
       <SectionCard icon={registered ? 'checkmark-circle-outline' : 'person-add-outline'} title={t('registration_title')}>
         {isErrorMsg && <Text accessibilityRole="alert" style={styles.feedback}>{feedback.error}</Text>}
+        {isOkMsg && <Text accessibilityLiveRegion="polite" style={styles.feedbackOk}>{feedback.message}</Text>}
         {ended ? <Text style={styles.body}>{t('ended_body')}</Text> : registered ? (
           <>
             {isOrganiser && (
@@ -161,6 +179,16 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
                 title={t('check_in_today_btn')}
                 disabled={feedback?.busy} onPress={() => act(markAttendance)}
                 style={styles.bigButton}
+              />
+            )}
+            {!isOrganiser && !hasVerifiedAtt && (
+              <SecondaryButton
+                danger
+                icon="exit-outline"
+                title={t('withdraw_btn')}
+                disabled={feedback?.busy}
+                onPress={confirmWithdraw}
+                style={styles.withdrawButton}
               />
             )}
           </>
@@ -313,7 +341,11 @@ const styles = StyleSheet.create({
     borderColor: COLORS.primaryDeep,
     backgroundColor: COLORS.primaryDeep,
   },
+  withdrawButton: {
+    marginTop: 10,
+  },
   feedback: { fontFamily: FONTS.medium, fontSize: 18, color: '#931F13', backgroundColor: COLORS.redBg, padding: 14, borderRadius: 12, marginBottom: 12 },
+  feedbackOk: { fontFamily: FONTS.medium, fontSize: 17, lineHeight: 24, color: COLORS.green, backgroundColor: COLORS.greenBg, padding: 12, borderRadius: 10, marginBottom: 12 },
   segment: {
     flexDirection: 'row',
     alignItems: 'flex-start',

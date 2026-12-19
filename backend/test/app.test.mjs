@@ -292,3 +292,168 @@ test('group photo: admin only, stored once, served to members, removable', async
   assert.equal(db.prepare('SELECT count(*) n FROM vihar_photos').get().n,0);
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
 });
+
+test('member self-withdraw and admin participant removal', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  const BETTER_AUTH_SECRET = crypto.randomUUID();
+  const DB = {
+    exec: sql => db.exec(sql), dump() {},
+    prepare(query) {
+      const stmt = db.prepare(query);
+      let args = [];
+      return {
+        bind(...values) { args = values; return this; },
+        first: () => stmt.get(...args), run: () => stmt.run(...args), all: () => ({results:stmt.all(...args),meta:{changes:1}})
+      };
+    },
+    batch(stmts) {
+      db.exec('BEGIN');
+      try { const rows = stmts.map(x => x.all()); db.exec('COMMIT'); return rows; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
+    }
+  };
+  async function call(path, data, token, status=200) {
+    const req = new Request('https://local/'+path, { method:data?'POST':'GET', body:JSON.stringify(data),
+      headers:token ? {Authorization:'Bearer '+token} : {} });
+    const res = await worker.fetch(req,{DB,BETTER_AUTH_SECRET});
+    const result = await res.json();
+    assert.equal(res.status,status,path+' '+(result.error || ''));
+    return result;
+  }
+  const profile = { name:'Example', mobile:'9000000030', city:'Pune', state:'Maharashtra', password:'Six!42' };
+  const superAdmin = await call('signup',profile);
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(superAdmin.currentUserId);
+  const stateAdmin = await call('signup',{...profile,mobile:'9000000031'});
+  db.prepare("UPDATE users SET role='state_admin' WHERE id=?").run(stateAdmin.currentUserId);
+  const cityCoord = await call('signup',{...profile,mobile:'9000000032'});
+  db.prepare("UPDATE users SET role='city_coordinator' WHERE id=?").run(cityCoord.currentUserId);
+  const sevak1 = await call('signup',{...profile,mobile:'9000000033'});
+  const sevak2 = await call('signup',{...profile,mobile:'9000000034'});
+  const outsider = await call('signup',{...profile,mobile:'9000000035'});
+
+  const today = day();
+  const shift = days => new Date(Date.parse(today) + days * 86400000).toISOString().slice(0,10);
+  const tomorrow = shift(1);
+  const yesterday = shift(-1);
+  const baseTrip = { title:'Walk', schedule:'Morning', startDate:today, endDate:today, sanghId:'SANGH001', startCity:'Pune',
+    routeSegments:[{to:'Temple',km:2}] };
+  const active = await call('vihars',{...baseTrip,title:'Active Walk'},superAdmin.token);
+  const planned = await call('vihars',{...baseTrip,title:'Planned Walk',startDate:tomorrow,endDate:tomorrow},superAdmin.token);
+
+  // Seed completed, cancelled and pending Vihars directly to test edge states.
+  db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km,created_by)
+    VALUES('v-completed','SANGH001','Past Walk','Pune','Temple',?,?,'completed','approved',2,?)`).run(yesterday,yesterday,superAdmin.currentUserId);
+  db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km,created_by)
+    VALUES('v-cancelled','SANGH001','Cancelled Walk','Pune','Temple',?,?,'cancelled','approved',2,?)`).run(today,today,superAdmin.currentUserId);
+  db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km,created_by)
+    VALUES('v-pending','SANGH001','Pending Walk','Pune','Temple',?,?,'planned','pending',2,?)`).run(today,today,superAdmin.currentUserId);
+  for (const vid of ['v-completed','v-cancelled','v-pending']) {
+    db.prepare('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)').run(crypto.randomUUID(),vid,superAdmin.currentUserId);
+    db.prepare('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)').run(crypto.randomUUID(),vid,sevak1.currentUserId);
+  }
+
+  // Self-withdraw validation & guards.
+  await call('register/withdraw',{viharId:planned.id},null,401);
+  for (const bad of [undefined,'','   ',42,'x'.repeat(101)]) {
+    const err = await call('register/withdraw',{viharId:bad},sevak1.token,400);
+    assert.equal(err.error,'Choose a Vihar.');
+  }
+  for (const closed of ['missing','v-completed','v-cancelled','v-pending']) {
+    const err = await call('register/withdraw',{viharId:closed},sevak1.token,400);
+    assert.equal(err.error,'This Vihar is no longer open.');
+  }
+  assert.equal((await call('register/withdraw',{viharId:planned.id},superAdmin.token,400)).error,
+    'The organiser cannot withdraw from their own Vihar.');
+  assert.equal((await call('register/withdraw',{viharId:planned.id},sevak1.token,404)).error,
+    'You are not registered for this Vihar.');
+
+  // Self-withdraw on planned Vihar decrements participants, deletes registration, and allows re-registering.
+  const joinedPlanned = await call('register',{viharId:planned.id},sevak1.token);
+  assert.equal(joinedPlanned.state.vihars.find(v => v.id === planned.id).participants,2);
+  const withdrewPlanned = await call('register/withdraw',{viharId:planned.id},sevak1.token);
+  assert.equal(withdrewPlanned.id,planned.id);
+  assert.equal(withdrewPlanned.state.vihars.find(v => v.id === planned.id).participants,1);
+  assert.equal(withdrewPlanned.state.registrations.some(r => r.viharId === planned.id && r.userId === sevak1.currentUserId),false);
+  assert.equal(db.prepare('SELECT count(*) n FROM registrations WHERE vihar_id=? AND user_id=?').get(planned.id,sevak1.currentUserId).n,0);
+  await call('register/withdraw',{viharId:planned.id},sevak1.token,404);
+  const rejoinedPlanned = await call('register',{viharId:planned.id},sevak1.token);
+  assert.equal(rejoinedPlanned.state.vihars.find(v => v.id === planned.id).participants,2);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+
+  // Self-withdraw on active Vihar with unverified self check-in deletes both attendance and registration.
+  await call('register',{viharId:active.id},sevak1.token);
+  await call('attendance',{viharId:active.id},sevak1.token);
+  await call('register',{viharId:active.id},sevak2.token);
+  await call('attendance',{viharId:active.id},sevak2.token);
+  const withdrewActive = await call('register/withdraw',{viharId:active.id},sevak1.token);
+  assert.equal(withdrewActive.id,active.id);
+  assert.equal(withdrewActive.state.vihars.find(v => v.id === active.id).participants,2);
+  assert.equal(withdrewActive.state.registrations.some(r => r.viharId === active.id && r.userId === sevak1.currentUserId),false);
+  assert.equal(withdrewActive.state.attendance.some(a => a.viharId === active.id && a.userId === sevak1.currentUserId),false);
+  assert.equal(db.prepare('SELECT count(*) n FROM attendance WHERE vihar_id=? AND user_id=?').get(active.id,sevak1.currentUserId).n,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM registrations WHERE vihar_id=? AND user_id=?').get(active.id,sevak1.currentUserId).n,0);
+  // Other participants and other Vihars are untouched.
+  assert.equal(db.prepare('SELECT count(*) n FROM attendance WHERE vihar_id=? AND user_id=?').get(active.id,sevak2.currentUserId).n,1);
+  assert.equal(db.prepare('SELECT count(*) n FROM registrations WHERE vihar_id=? AND user_id=?').get(planned.id,sevak1.currentUserId).n,1);
+
+  // Self-withdraw is blocked after admin verifies attendance.
+  await call('register',{viharId:active.id},sevak1.token);
+  await call('attendance/admin',{viharId:active.id,userId:sevak1.currentUserId,present:true},superAdmin.token);
+  assert.equal((await call('register/withdraw',{viharId:active.id},sevak1.token,400)).error,
+    'You cannot withdraw after your attendance is verified.');
+  assert.equal(db.prepare('SELECT count(*) n FROM registrations WHERE vihar_id=? AND user_id=?').get(active.id,sevak1.currentUserId).n,1);
+
+  // Admin remove validation & permission checks.
+  await call('register/remove',{viharId:active.id,userId:sevak1.currentUserId},null,401);
+  assert.equal((await call('register/remove',{viharId:active.id,userId:sevak1.currentUserId},sevak1.token,403)).error,
+    'Only admins can remove participants.');
+  assert.equal((await call('register/remove',{viharId:active.id,userId:sevak1.currentUserId},cityCoord.token,403)).error,
+    'Only admins can remove participants.');
+  for (const bad of [undefined,'','   ',42,'x'.repeat(101)]) {
+    assert.equal((await call('register/remove',{viharId:bad,userId:sevak1.currentUserId},superAdmin.token,400)).error,'Choose a Vihar.');
+    assert.equal((await call('register/remove',{viharId:active.id,userId:bad},superAdmin.token,400)).error,'Choose a person.');
+  }
+  for (const missing of ['missing','v-cancelled','v-pending']) {
+    assert.equal((await call('register/remove',{viharId:missing,userId:sevak1.currentUserId},superAdmin.token,404)).error,'Vihar not found.');
+  }
+  assert.equal((await call('register/remove',{viharId:'v-completed',userId:sevak1.currentUserId},superAdmin.token,400)).error,
+    'This Vihar is no longer open.');
+  assert.equal((await call('register/remove',{viharId:active.id,userId:superAdmin.currentUserId},superAdmin.token,400)).error,
+    'The organiser cannot be removed from their own Vihar.');
+  assert.equal((await call('register/remove',{viharId:active.id,userId:superAdmin.currentUserId},stateAdmin.token,400)).error,
+    'The organiser cannot be removed from their own Vihar.');
+  assert.equal((await call('register/remove',{viharId:active.id,userId:outsider.currentUserId},superAdmin.token,404)).error,
+    'This member is not registered for this Vihar.');
+
+  // Super admin removes participant with verified attendance from active Vihar (updates rankings & participants).
+  const kickedVerified = await call('register/remove',{viharId:active.id,userId:sevak1.currentUserId},superAdmin.token);
+  assert.equal(kickedVerified.id,active.id);
+  assert.equal(kickedVerified.state.vihars.find(v => v.id === active.id).participants,2);
+  assert.equal(kickedVerified.state.registrations.some(r => r.viharId === active.id && r.userId === sevak1.currentUserId),false);
+  assert.equal(kickedVerified.state.attendance.some(a => a.viharId === active.id && a.userId === sevak1.currentUserId),false);
+  assert.equal(kickedVerified.state.rankings.some(r => r.userId === sevak1.currentUserId),false);
+  assert.equal(db.prepare('SELECT count(*) n FROM attendance WHERE vihar_id=? AND user_id=?').get(active.id,sevak1.currentUserId).n,0);
+  assert.equal(db.prepare('SELECT count(*) n FROM registrations WHERE vihar_id=? AND user_id=?').get(active.id,sevak1.currentUserId).n,0);
+  // Still registered on planned and completed.
+  assert.equal(db.prepare('SELECT count(*) n FROM registrations WHERE vihar_id=? AND user_id=?').get(planned.id,sevak1.currentUserId).n,1);
+  assert.equal(db.prepare('SELECT count(*) n FROM registrations WHERE vihar_id=? AND user_id=?').get('v-completed',sevak1.currentUserId).n,1);
+
+  // State admin removes participant with unverified attendance from active Vihar, and from planned Vihar.
+  const kickedUnverified = await call('register/remove',{viharId:active.id,userId:sevak2.currentUserId},stateAdmin.token);
+  assert.equal(kickedUnverified.id,active.id);
+  assert.equal(kickedUnverified.state.vihars.find(v => v.id === active.id).participants,1);
+  assert.equal(kickedUnverified.state.attendance.some(a => a.viharId === active.id && a.userId === sevak2.currentUserId),false);
+  assert.equal(kickedUnverified.state.registrations.some(r => r.viharId === active.id && r.userId === sevak2.currentUserId),false);
+
+  const kickedPlanned = await call('register/remove',{viharId:planned.id,userId:sevak1.currentUserId},stateAdmin.token);
+  assert.equal(kickedPlanned.id,planned.id);
+  assert.equal(kickedPlanned.state.vihars.find(v => v.id === planned.id).participants,1);
+  assert.equal(kickedPlanned.state.registrations.some(r => r.viharId === planned.id && r.userId === sevak1.currentUserId),false);
+
+  // Kicked member can register again while Vihar is open.
+  const reJoined = await call('register',{viharId:planned.id},sevak1.token);
+  assert.equal(reJoined.state.vihars.find(v => v.id === planned.id).participants,2);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+});

@@ -56,3 +56,32 @@ export function LogoutIcon({ className = 'size-4' }: IconProps) {
     </svg>
   );
 }
+
+export function UsersIcon({ className = 'size-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19" />
+      <circle cx="10" cy="7.5" r="3" />
+      <path d="M20 19v-1.5a3.5 3.5 0 0 0-2.5-3.35" />
+      <path d="M15.5 4.7a3 3 0 0 1 0 5.6" />
+    </svg>
+  );
+}
+
+export function UserMinusIcon({ className = 'size-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M15 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-4A3.5 3.5 0 0 0 4 17.5V19" />
+      <circle cx="9.5" cy="7.5" r="3" />
+      <path d="M16 11h5" />
+    </svg>
+  );
+}
+
+export function CloseIcon({ className = 'size-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="M6 6l12 12M18 6L6 18" />
+    </svg>
+  );
+}

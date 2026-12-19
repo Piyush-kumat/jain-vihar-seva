@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { Vihar } from '../api/schemas';
+import type { Attendance, Registration, User, Vihar } from '../api/schemas';
 import {
+  canManageParticipants,
   filterVihars,
   formatDates,
   participantCount,
+  participantsFor,
   routeOf,
   statusOf,
   summarize,
@@ -100,5 +102,61 @@ describe('formatDates', () => {
   it('shows one date for a single-day Vihar and a range otherwise', () => {
     expect(formatDates(vihar({ startDate: '2026-12-20', endDate: '2026-12-20' }))).toContain('2026');
     expect(formatDates(vihar())).toContain('–');
+  });
+});
+
+describe('canManageParticipants', () => {
+  it('allows Super Admin and State Admin only', () => {
+    expect(canManageParticipants('Super Admin')).toBe(true);
+    expect(canManageParticipants('State Admin')).toBe(true);
+    expect(canManageParticipants('Seva Coordinator')).toBe(false);
+    expect(canManageParticipants('Sevak')).toBe(false);
+    expect(canManageParticipants('')).toBe(false);
+  });
+});
+
+describe('participantsFor', () => {
+  const users: User[] = [
+    { id: 'u1', name: 'Zoya Shah', role: 'Super Admin', city: 'Pune' },
+    { id: 'u2', name: 'Rohan Mehta', role: 'Sevak', city: 'Mumbai' },
+    { id: 'u3', name: 'Ananya Jain', role: 'Seva Coordinator', city: 'Nashik' },
+    { id: 'u4', name: 'Devika Patel', role: 'Sevak', city: 'Surat' },
+  ];
+
+  it('puts the organiser first, sorts others alphabetically, skips missing users, and computes attendance flags', () => {
+    const targetVihar = vihar({ id: 'v1', createdBy: 'u1' });
+    const registrations: Registration[] = [
+      { viharId: 'v1', userId: 'u2' },
+      { viharId: 'v1', userId: 'u3' },
+      { viharId: 'v1', userId: 'u1' },
+      { viharId: 'v1', userId: 'u-missing' },
+      { viharId: 'v1', userId: 'u2' }, // duplicate registration
+      { viharId: 'v2', userId: 'u4' }, // different vihar
+    ];
+    const attendance: Attendance[] = [
+      { viharId: 'v1', userId: 'u2', date: '2026-12-20', verified: false },
+      { viharId: 'v1', userId: 'u3', date: '2026-12-20', verified: false },
+      { viharId: 'v1', userId: 'u3', date: '2026-12-21', verified: true },
+      { viharId: 'v2', userId: 'u2', date: '2026-12-20', verified: true }, // different vihar
+    ];
+
+    const list = participantsFor(targetVihar, registrations, users, attendance);
+
+    expect(list.map(item => item.user.id)).toEqual(['u1', 'u3', 'u2']);
+    expect(list[0]).toMatchObject({
+      isOrganiser: true,
+      hasCheckIn: false,
+      hasVerifiedAttendance: false,
+    });
+    expect(list[1]).toMatchObject({
+      isOrganiser: false,
+      hasCheckIn: true,
+      hasVerifiedAttendance: true,
+    });
+    expect(list[2]).toMatchObject({
+      isOrganiser: false,
+      hasCheckIn: true,
+      hasVerifiedAttendance: false,
+    });
   });
 });

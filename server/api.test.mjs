@@ -391,3 +391,62 @@ test('Admins can add approved saints with optional details', async t => {
   const persisted = await call('state', admin.token);
   assert.deepEqual(persisted.state.saints.map(s => s.name), ['Acharya Shri', 'Guruji']);
 });
+
+test('Members can withdraw and admins can remove participants with persistence', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vrhub-withdraw-'));
+  let server;
+  async function start() {
+    server = createApi(dir);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  }
+  const stop = () => new Promise(resolve => server.close(resolve));
+  await start();
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function call(path, token, data, status = 200) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/' + path, {
+      method: data ? 'POST' : 'GET',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: JSON.stringify(data),
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, path + ' ' + (result.error || ''));
+    return result;
+  }
+  const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
+  const admin = await call('login', null, { mobile, pin });
+  const member = await call('signup', null, { name: 'Sevak One', mobile: '8000000301', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+  const other = await call('signup', null, { name: 'Sevak Two', mobile: '8000000302', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+  const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const { id } = await call('vihars', admin.token, {
+    title: 'Morning Walk', startCity: 'Pune', startDate: today, endDate: '2099-12-31',
+    sanghId: 'SANGH001', schedule: '6 am', routeNote: 'Meet at gate', routeSegments: [{ to: 'Temple', km: 5 }],
+  });
+
+  // Member registers, checks in unverified, withdraws cleanly, and re-registers.
+  await call('register', member.token, { viharId: id });
+  await call('attendance', member.token, { viharId: id });
+  const withdrew = await call('register/withdraw', member.token, { viharId: id });
+  assert.equal(withdrew.id, id);
+  assert.equal(withdrew.state.registrations.some(r => r.viharId === id && r.userId === member.currentUserId), false);
+  assert.equal(withdrew.state.attendance.some(a => a.viharId === id && a.userId === member.currentUserId), false);
+  await call('register', member.token, { viharId: id });
+
+  // Verified attendance blocks self-withdraw, but admin can still remove the participant.
+  await call('attendance/admin', admin.token, { viharId: id, userId: member.currentUserId, present: true });
+  await call('register/withdraw', member.token, { viharId: id }, 400);
+  await call('register/remove', other.token, { viharId: id, userId: member.currentUserId }, 403);
+  const removed = await call('register/remove', admin.token, { viharId: id, userId: member.currentUserId });
+  assert.equal(removed.id, id);
+  assert.equal(removed.state.registrations.some(r => r.viharId === id && r.userId === member.currentUserId), false);
+  assert.equal(removed.state.attendance.some(a => a.viharId === id && a.userId === member.currentUserId), false);
+  assert.equal(removed.state.registrations.some(r => r.viharId === id && r.userId === admin.currentUserId), true);
+
+  await stop();
+  await start();
+  const persisted = await call('state', admin.token);
+  assert.deepEqual(persisted.state.registrations.filter(r => r.viharId === id).map(r => r.userId), [admin.currentUserId]);
+  assert.equal(persisted.state.attendance.filter(a => a.viharId === id && a.userId === member.currentUserId).length, 0);
+});

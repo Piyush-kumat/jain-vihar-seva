@@ -85,8 +85,24 @@ export async function deleteVihar(token: string, viharId: string): Promise<Snaps
   }));
 }
 
+export async function withdrawRegistration(token: string, viharId: string): Promise<Snapshot> {
+  return parse(snapshotSchema, await request('/register/withdraw', {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ viharId }),
+  }));
+}
+
+export async function removeParticipant(token: string, viharId: string, userId: string): Promise<Snapshot> {
+  return parse(snapshotSchema, await request('/register/remove', {
+    method: 'POST',
+    token,
+    body: JSON.stringify({ viharId, userId }),
+  }));
+}
+
 export async function logout(token: string): Promise<void> {
   await request('/logout', { method: 'POST', token, body: '{}' });
 }
 
-export const api = { login, fetchState, deleteVihar, logout };
+export const api = { login, fetchState, deleteVihar, withdrawRegistration, removeParticipant, logout };

@@ -295,3 +295,143 @@ test('Members and admins can sign back in immediately after sign-out', async t =
     assert.equal((await h.call('state', second.token)).currentUserId, first.currentUserId);
   }
 });
+
+test('Member withdrawal and admin participant removal enforce parity rules and survive restarts', async t => {
+  const today = istToday();
+  const h = harness(t, seedDb({
+    users: [
+      mkUser('admin1', '9000000001', 'Super Admin'),
+      mkUser('state1', '9000000003', 'State Admin'),
+      mkUser('coord1', '9000000004', 'City Coordinator'),
+      mkUser('member1', '9000000002', 'Vihar Sevak'),
+      mkUser('member2', '9000000005', 'Vihar Sevak'),
+      mkUser('outsider', '9000000006', 'Vihar Sevak'),
+    ],
+    vihars: [
+      mkVihar('planned', { startDate: plusDays(today, 1), endDate: plusDays(today, 3) }),
+      mkVihar('active', { startDate: today, endDate: plusDays(today, 1) }),
+      mkVihar('completed', { startDate: plusDays(today, -3), endDate: plusDays(today, -1) }),
+      mkVihar('cancelled', { startDate: today, endDate: today, status: 'cancelled' }),
+      mkVihar('pending', { approvalStatus: 'pending', startDate: today, endDate: today }),
+    ],
+    registrations: [
+      { id: 'r-comp-m1', userId: 'member1', viharId: 'completed', createdAt: plusDays(today, -3) },
+      { id: 'r-canc-m1', userId: 'member1', viharId: 'cancelled', createdAt: today },
+      { id: 'r-pend-m1', userId: 'member1', viharId: 'pending', createdAt: today },
+    ],
+  }, {
+    credentials: {
+      admin1: cred('111111'),
+      state1: cred('222222'),
+      coord1: cred('444444'),
+      member1: cred('333333'),
+      member2: cred('555555'),
+      outsider: cred('666666'),
+    },
+  }));
+  await h.start();
+  const superAdmin = await h.call('login', null, { mobile: '9000000001', pin: '111111' });
+  const stateAdmin = await h.call('login', null, { mobile: '9000000003', pin: '222222' });
+  const cityCoord = await h.call('login', null, { mobile: '9000000004', pin: '444444' });
+  const member1 = await h.call('login', null, { mobile: '9000000002', pin: '333333' });
+  const member2 = await h.call('login', null, { mobile: '9000000005', pin: '555555' });
+  const hasReg = (res, viharId, userId) => res.state.registrations.some(r => r.viharId === viharId && r.userId === userId);
+  const hasAtt = (res, viharId, userId) => res.state.attendance.some(a => a.viharId === viharId && a.userId === userId);
+
+  // Self-withdraw validation & guards.
+  await h.call('register/withdraw', null, { viharId: 'planned' }, 401);
+  for (const bad of [undefined, '', '   ', 42, 'x'.repeat(101)]) {
+    assert.equal((await h.call('register/withdraw', member1.token, { viharId: bad }, 400)).error, 'Choose a Vihar.');
+  }
+  for (const closed of ['missing', 'completed', 'cancelled', 'pending']) {
+    assert.equal((await h.call('register/withdraw', member1.token, { viharId: closed }, 400)).error, 'This Vihar is no longer open.');
+  }
+  assert.equal((await h.call('register/withdraw', superAdmin.token, { viharId: 'planned' }, 400)).error,
+    'The organiser cannot withdraw from their own Vihar.');
+  assert.equal((await h.call('register/withdraw', member1.token, { viharId: 'planned' }, 404)).error,
+    'You are not registered for this Vihar.');
+
+  // Planned withdraw removes registration and allows re-registering.
+  await h.call('register', member1.token, { viharId: 'planned' });
+  const withdrewPlanned = await h.call('register/withdraw', member1.token, { viharId: 'planned' });
+  assert.equal(withdrewPlanned.id, 'planned');
+  assert.equal(hasReg(withdrewPlanned, 'planned', 'member1'), false);
+  await h.call('register/withdraw', member1.token, { viharId: 'planned' }, 404);
+  const rejoinedPlanned = await h.call('register', member1.token, { viharId: 'planned' });
+  assert.equal(hasReg(rejoinedPlanned, 'planned', 'member1'), true);
+
+  // Active withdraw with unverified check-in removes both attendance and registration.
+  await h.call('register', member1.token, { viharId: 'active' });
+  await h.call('attendance', member1.token, { viharId: 'active' });
+  await h.call('register', member2.token, { viharId: 'active' });
+  await h.call('attendance', member2.token, { viharId: 'active' });
+  const withdrewActive = await h.call('register/withdraw', member1.token, { viharId: 'active' });
+  assert.equal(withdrewActive.id, 'active');
+  assert.equal(hasReg(withdrewActive, 'active', 'member1'), false);
+  assert.equal(hasAtt(withdrewActive, 'active', 'member1'), false);
+  assert.equal(hasReg(withdrewActive, 'active', 'member2'), true);
+  assert.equal(hasAtt(withdrewActive, 'active', 'member2'), true);
+  assert.equal(hasReg(withdrewActive, 'planned', 'member1'), true);
+
+  // Verified attendance blocks self-withdraw.
+  await h.call('register', member1.token, { viharId: 'active' });
+  await h.call('attendance/admin', superAdmin.token, { viharId: 'active', userId: 'member1', present: true });
+  assert.equal((await h.call('register/withdraw', member1.token, { viharId: 'active' }, 400)).error,
+    'You cannot withdraw after your attendance is verified.');
+
+  // Admin remove validation & guards.
+  await h.call('register/remove', null, { viharId: 'active', userId: 'member1' }, 401);
+  assert.equal((await h.call('register/remove', member1.token, { viharId: 'active', userId: 'member1' }, 403)).error,
+    'Only admins can remove participants.');
+  assert.equal((await h.call('register/remove', cityCoord.token, { viharId: 'active', userId: 'member1' }, 403)).error,
+    'Only admins can remove participants.');
+  for (const bad of [undefined, '', '   ', 42, 'x'.repeat(101)]) {
+    assert.equal((await h.call('register/remove', superAdmin.token, { viharId: bad, userId: 'member1' }, 400)).error, 'Choose a Vihar.');
+    assert.equal((await h.call('register/remove', superAdmin.token, { viharId: 'active', userId: bad }, 400)).error, 'Choose a person.');
+  }
+  for (const missing of ['missing', 'cancelled', 'pending']) {
+    assert.equal((await h.call('register/remove', superAdmin.token, { viharId: missing, userId: 'member1' }, 404)).error, 'Vihar not found.');
+  }
+  assert.equal((await h.call('register/remove', superAdmin.token, { viharId: 'completed', userId: 'member1' }, 400)).error,
+    'This Vihar is no longer open.');
+  assert.equal((await h.call('register/remove', superAdmin.token, { viharId: 'active', userId: 'admin1' }, 400)).error,
+    'The organiser cannot be removed from their own Vihar.');
+  assert.equal((await h.call('register/remove', stateAdmin.token, { viharId: 'active', userId: 'admin1' }, 400)).error,
+    'The organiser cannot be removed from their own Vihar.');
+  assert.equal((await h.call('register/remove', superAdmin.token, { viharId: 'active', userId: 'outsider' }, 404)).error,
+    'This member is not registered for this Vihar.');
+
+  // Super Admin removes member1 (with verified attendance) from active Vihar.
+  const kickedVerified = await h.call('register/remove', superAdmin.token, { viharId: 'active', userId: 'member1' });
+  assert.equal(kickedVerified.id, 'active');
+  assert.equal(hasReg(kickedVerified, 'active', 'member1'), false);
+  assert.equal(hasAtt(kickedVerified, 'active', 'member1'), false);
+  assert.equal(hasReg(kickedVerified, 'planned', 'member1'), true);
+  assert.equal(hasReg(kickedVerified, 'completed', 'member1'), true);
+
+  // State Admin removes member2 (with unverified attendance) from active Vihar and member1 from planned Vihar.
+  const kickedUnverified = await h.call('register/remove', stateAdmin.token, { viharId: 'active', userId: 'member2' });
+  assert.equal(kickedUnverified.id, 'active');
+  assert.equal(hasReg(kickedUnverified, 'active', 'member2'), false);
+  assert.equal(hasAtt(kickedUnverified, 'active', 'member2'), false);
+
+  const kickedPlanned = await h.call('register/remove', stateAdmin.token, { viharId: 'planned', userId: 'member1' });
+  assert.equal(kickedPlanned.id, 'planned');
+  assert.equal(hasReg(kickedPlanned, 'planned', 'member1'), false);
+
+  // Removals persist across server restart and organiser stays protected.
+  await h.stop();
+  await h.start();
+  const after = await h.call('state', superAdmin.token);
+  assert.equal(hasReg(after, 'active', 'member1'), false);
+  assert.equal(hasAtt(after, 'active', 'member1'), false);
+  assert.equal(hasReg(after, 'active', 'member2'), false);
+  assert.equal(hasAtt(after, 'active', 'member2'), false);
+  assert.equal(hasReg(after, 'planned', 'member1'), false);
+  assert.equal(hasReg(after, 'completed', 'member1'), true);
+  for (const id of ['planned', 'active', 'completed']) {
+    assert.equal(hasReg(after, id, 'admin1'), true, id);
+  }
+  assert.equal((await h.call('register/remove', stateAdmin.token, { viharId: 'planned', userId: 'admin1' }, 400)).error,
+    'The organiser cannot be removed from their own Vihar.');
+});

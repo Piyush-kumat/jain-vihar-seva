@@ -4,9 +4,11 @@ import { api, ApiError } from '../api/client';
 import { snapshotKey } from '../api/keys';
 import type { Vihar } from '../api/schemas';
 import {
+  canManageParticipants,
   filterVihars,
   formatDates,
   participantCount,
+  participantsFor,
   routeOf,
   statusOf,
   summarize,
@@ -15,8 +17,9 @@ import {
 import { useSession, type Session } from '../session';
 import { Brand } from './Brand';
 import DeleteDialog from './DeleteDialog';
+import ParticipantsDialog from './ParticipantsDialog';
 import StatusPill from './StatusPill';
-import { AlertIcon, LockIcon, LogoutIcon, RefreshIcon, SearchIcon, TrashIcon } from './icons';
+import { AlertIcon, LockIcon, LogoutIcon, RefreshIcon, SearchIcon, TrashIcon, UsersIcon } from './icons';
 
 function initials(name: string): string {
   const letters = name
@@ -50,6 +53,7 @@ export default function Console({ session }: { session: Session }) {
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [pendingDelete, setPendingDelete] = useState<Vihar | null>(null);
+  const [activeRosterViharId, setActiveRosterViharId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const snapshotQuery = useQuery({
@@ -64,7 +68,26 @@ export default function Console({ session }: { session: Session }) {
     onSuccess: (data, variables) => {
       queryClient.setQueryData(snapshotKey, data);
       setPendingDelete(null);
+      setActiveRosterViharId(current => (current === variables.id ? null : current));
       setNotice(`“${variables.title}” was deleted.`);
+    },
+  });
+
+  const removeParticipant = useMutation({
+    mutationFn: ({ viharId, userId }: { viharId: string; viharTitle: string; userId: string; userName: string }) =>
+      api.removeParticipant(session.token, viharId, userId),
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(snapshotKey, data);
+      setNotice(`“${variables.userName}” was removed from “${variables.viharTitle}”.`);
+    },
+  });
+
+  const withdraw = useMutation({
+    mutationFn: ({ viharId }: { viharId: string; viharTitle: string }) =>
+      api.withdrawRegistration(session.token, viharId),
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(snapshotKey, data);
+      setNotice(`You withdrew from “${variables.viharTitle}”.`);
     },
   });
 
@@ -78,7 +101,9 @@ export default function Console({ session }: { session: Session }) {
 
   const expired =
     (snapshotQuery.error instanceof ApiError && snapshotQuery.error.status === 401) ||
-    (remove.error instanceof ApiError && remove.error.status === 401);
+    (remove.error instanceof ApiError && remove.error.status === 401) ||
+    (removeParticipant.error instanceof ApiError && removeParticipant.error.status === 401) ||
+    (withdraw.error instanceof ApiError && withdraw.error.status === 401);
 
   useEffect(() => {
     if (!expired) return;
@@ -95,12 +120,25 @@ export default function Console({ session }: { session: Session }) {
   const snapshot = snapshotQuery.data;
   const vihars = snapshot?.state.vihars ?? [];
   const registrations = snapshot?.state.registrations ?? [];
+  const attendance = snapshot?.state.attendance ?? [];
+  const users = snapshot?.state.users ?? [];
   const sanghs = snapshot?.state.sanghs ?? [];
-  const user = snapshot?.state.users.find(candidate => candidate.id === snapshot.currentUserId) ?? session.user;
+  const user = users.find(candidate => candidate.id === snapshot?.currentUserId) ?? session.user;
   const isSuperAdmin = user.role === 'Super Admin';
+  const canManage = canManageParticipants(user.role);
 
   const summary = useMemo(() => summarize(vihars, registrations), [vihars, registrations]);
   const visible = useMemo(() => filterVihars(vihars, { query, status }), [vihars, query, status]);
+
+  const activeRosterVihar = useMemo(
+    () => vihars.find(vihar => vihar.id === activeRosterViharId) ?? null,
+    [vihars, activeRosterViharId],
+  );
+
+  const activeParticipants = useMemo(
+    () => (activeRosterVihar ? participantsFor(activeRosterVihar, registrations, users, attendance) : []),
+    [activeRosterVihar, registrations, users, attendance],
+  );
 
   const queryError = snapshotQuery.error instanceof ApiError
     ? snapshotQuery.error.message
@@ -114,10 +152,31 @@ export default function Console({ session }: { session: Session }) {
       ? 'Could not delete this Vihar.'
       : null;
 
+  const rosterBusy = removeParticipant.isPending || withdraw.isPending;
+  const rosterMutationError = removeParticipant.error ?? withdraw.error;
+  const rosterError = rosterMutationError instanceof ApiError
+    ? rosterMutationError.message
+    : rosterMutationError
+      ? 'Could not update participants.'
+      : null;
+
   const closeDialog = () => {
     if (remove.isPending) return;
     setPendingDelete(null);
     remove.reset();
+  };
+
+  const openRosterDialog = (viharId: string) => {
+    removeParticipant.reset();
+    withdraw.reset();
+    setActiveRosterViharId(viharId);
+  };
+
+  const closeRosterDialog = () => {
+    if (rosterBusy) return;
+    setActiveRosterViharId(null);
+    removeParticipant.reset();
+    withdraw.reset();
   };
 
   return (
@@ -253,7 +312,7 @@ export default function Console({ session }: { session: Session }) {
                     <th scope="col" className="px-4 py-2.5 font-bold sm:px-5">Vihar</th>
                     <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[152px]">Dates</th>
                     <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[104px]">Status</th>
-                    <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[70px]">Sevaks</th>
+                    <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[88px]">Sevaks</th>
                     <th scope="col" className="w-[60px] px-3 py-2.5 text-right font-bold sm:w-[128px] sm:px-5">Action</th>
                   </tr>
                 </thead>
@@ -267,8 +326,17 @@ export default function Console({ session }: { session: Session }) {
                           {formatDates(vihar)} · {participantCount(vihar, registrations)}{' '}
                           {participantCount(vihar, registrations) === 1 ? 'sevak' : 'sevaks'}
                         </p>
-                        <div className="mt-1.5 sm:hidden">
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:hidden">
                           <StatusPill status={statusOf(vihar)} />
+                          <button
+                            type="button"
+                            aria-label={`Manage sevaks for ${vihar.title}`}
+                            onClick={() => openRosterDialog(vihar.id)}
+                            className="inline-flex items-center gap-1 rounded-full border border-line bg-cream-light px-2.5 py-0.5 text-[10.5px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep"
+                          >
+                            <UsersIcon className="size-3" />
+                            <span>Sevaks</span>
+                          </button>
                         </div>
                       </td>
                       <td className="hidden whitespace-nowrap px-3 py-3 text-[12px] text-muted sm:table-cell">
@@ -277,8 +345,17 @@ export default function Console({ session }: { session: Session }) {
                       <td className="hidden px-3 py-3 sm:table-cell">
                         <StatusPill status={statusOf(vihar)} />
                       </td>
-                      <td className="hidden px-3 py-3 text-right font-semibold tabular-nums text-ink sm:table-cell">
-                        {participantCount(vihar, registrations)}
+                      <td className="hidden px-3 py-3 text-right sm:table-cell">
+                        <button
+                          type="button"
+                          aria-label={`Manage sevaks for ${vihar.title}`}
+                          title={`Manage sevaks for ${vihar.title}`}
+                          onClick={() => openRosterDialog(vihar.id)}
+                          className="inline-flex items-center justify-end gap-1.5 rounded-lg border border-transparent px-2 py-1 font-semibold tabular-nums text-ink transition hover:border-line hover:bg-cream-light hover:text-brand-deep"
+                        >
+                          <UsersIcon className="size-3.5 text-faint" />
+                          <span>{participantCount(vihar, registrations)}</span>
+                        </button>
                       </td>
                       <td className="px-3 py-3 text-right sm:px-5">
                         <button
@@ -329,6 +406,35 @@ export default function Console({ session }: { session: Session }) {
           </p>
         </section>
       </main>
+
+      {activeRosterVihar && (
+        <ParticipantsDialog
+          vihar={activeRosterVihar}
+          participants={activeParticipants}
+          totalCount={participantCount(activeRosterVihar, registrations)}
+          currentUser={user}
+          canManage={canManage}
+          busy={rosterBusy}
+          error={rosterError}
+          onClose={closeRosterDialog}
+          onRemove={(userId, userName) => {
+            withdraw.reset();
+            removeParticipant.mutate({
+              viharId: activeRosterVihar.id,
+              viharTitle: activeRosterVihar.title,
+              userId,
+              userName,
+            });
+          }}
+          onWithdraw={() => {
+            removeParticipant.reset();
+            withdraw.mutate({
+              viharId: activeRosterVihar.id,
+              viharTitle: activeRosterVihar.title,
+            });
+          }}
+        />
+      )}
 
       {pendingDelete && (
         <DeleteDialog

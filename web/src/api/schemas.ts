@@ -23,14 +23,27 @@ export const viharSchema = z.object({
   participants: z.number().optional(),
   distanceKm: z.number().nullish(),
   sanghId: z.string().optional(),
+  createdBy: z.string().nullish(),
 });
 export type Vihar = z.infer<typeof viharSchema>;
 
-const registrationSchema = z.object({
+export const registrationSchema = z.object({
+  id: z.string().optional(),
   viharId: z.string(),
   userId: z.string(),
+  createdAt: z.string().optional(),
 });
 export type Registration = z.infer<typeof registrationSchema>;
+
+export const attendanceSchema = z.object({
+  id: z.string().optional(),
+  viharId: z.string(),
+  userId: z.string(),
+  date: z.string(),
+  verified: z.boolean().optional(),
+  punctual: z.boolean().optional(),
+});
+export type Attendance = z.infer<typeof attendanceSchema>;
 
 const sanghSchema = z.object({
   id: z.string(),
@@ -44,7 +57,7 @@ export const snapshotSchema = z.object({
     users: z.array(userSchema),
     vihars: z.array(viharSchema),
     registrations: z.array(registrationSchema).default([]),
-    attendance: z.array(z.unknown()).default([]),
+    attendance: z.array(attendanceSchema).default([]),
     announcements: z.array(z.unknown()).default([]),
     saints: z.array(z.unknown()).default([]),
     sanghs: z.array(sanghSchema).default([]),

@@ -8,6 +8,10 @@ import { buildSeedState } from '../src/data/seed.js';
 import { canAdmin, ROLES } from '../src/theme.js';
 
 const digest = key => createHash('sha256').update(key).digest('hex');
+function trimId(value, message) {
+  check(typeof value === 'string' && value.trim() && value.length <= 100, message);
+  return value.trim();
+}
 function password(pin) {
   const salt = randomBytes(16).toString('hex');
   return { salt, hash: scryptSync(pin, salt, 32).toString('hex') };
@@ -239,6 +243,30 @@ export function createApi(directory) {
         status: 'approved' };
       state.saints = [...state.saints, saint];
       id = saint.id;
+    } else if (route === 'POST /register/withdraw') {
+      const viharId = trimId(body.viharId, 'Choose a Vihar.');
+      const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved' && v.status !== 'cancelled' && v.endDate >= day());
+      check(v, 'This Vihar is no longer open.');
+      check(v.createdBy !== actor.id, 'The organiser cannot withdraw from their own Vihar.');
+      const matches = row => row.viharId === v.id && row.userId === actor.id;
+      check(state.registrations.some(matches), 'You are not registered for this Vihar.', 404);
+      check(!state.attendance.some(a => matches(a) && a.verified === true), 'You cannot withdraw after your attendance is verified.');
+      state.attendance = state.attendance.filter(a => !matches(a));
+      state.registrations = state.registrations.filter(r => !matches(r));
+      id = v.id;
+    } else if (route === 'POST /register/remove') {
+      check(canAdmin(actor.role), 'Only admins can remove participants.', 403);
+      const viharId = trimId(body.viharId, 'Choose a Vihar.');
+      const targetId = trimId(body.userId, 'Choose a person.');
+      const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved' && v.status !== 'cancelled');
+      check(v, 'Vihar not found.', 404);
+      check(v.endDate >= day(), 'This Vihar is no longer open.');
+      check(v.createdBy !== targetId, 'The organiser cannot be removed from their own Vihar.');
+      const matches = row => row.viharId === v.id && row.userId === targetId;
+      check(state.registrations.some(matches), 'This member is not registered for this Vihar.', 404);
+      state.attendance = state.attendance.filter(a => !matches(a));
+      state.registrations = state.registrations.filter(r => !matches(r));
+      id = v.id;
     } else if (route === 'POST /register' || route === 'POST /attendance') {
       const v = state.vihars.find(v => v.id === body.viharId && v.approvalStatus === 'approved');
       const date = day();

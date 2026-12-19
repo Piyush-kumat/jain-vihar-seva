@@ -232,8 +232,8 @@ function ManageRow({ icon, label, value }) {
 }
 
 export function AdminViharManageScreen({ viharId, navigate, goBack }) {
-  const { state, currentUser, userById, sanghById, isRegistered, registerForVihar, markAttendance, setPresent,
-    deleteVihar, photoSource, uploadPhoto, removePhoto, t, language } = useApp();
+  const { state, currentUser, userById, sanghById, isRegistered, registerForVihar, withdrawRegistration, removeParticipant,
+    markAttendance, setPresent, deleteVihar, photoSource, uploadPhoto, removePhoto, t, language } = useApp();
   const v = state.vihars.find((x) => x.id === viharId && x.approvalStatus === 'approved');
   const [feedback, setFeedback] = useState(null);
   const [deleting, setDeleting] = useState(false);
@@ -290,6 +290,7 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   const registered = isRegistered(v.id, currentUser.id);
   const ended = statusKeyOf(v) === 'completed';
   const todayAttended = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
+  const hasVerifiedSelfAtt = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.verified);
   const roster = state.registrations.filter(r => r.viharId === v.id).map(r => userById(r.userId)).filter(Boolean);
   const active = statusKeyOf(v) === 'active';
   const records = new Map(state.attendance.filter(a => a.viharId === v.id && (!active || a.date === todayISO()))
@@ -335,9 +336,40 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   }
   const totalKm = v.distanceKm;
   const isErrorMsg = feedback && !feedback.ok;
+  const isOkMsg = feedback && feedback.ok && !feedback.busy && !!feedback.message;
   async function act(action) {
     setFeedback({ busy: true, ok: true });
-    setFeedback(await action(v.id));
+    const result = await action(v.id);
+    setFeedback(result.ok ? null : result);
+  }
+  function confirmWithdrawSelf() {
+    Alert.alert(t('withdraw_title'), t('withdraw_confirm', { name: v.title }), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('withdraw_confirm_btn'),
+        style: 'destructive',
+        onPress: async () => {
+          setFeedback({ busy: true, ok: true });
+          const result = await withdrawRegistration(v.id);
+          setFeedback(result.ok ? { ok: true, message: t('withdrawn_msg') } : result);
+        },
+      },
+    ]);
+  }
+  function confirmRemoveParticipant(p) {
+    Alert.alert(t('remove_participant_title'), t('remove_participant_confirm', { name: p.name }), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('remove_participant_confirm_btn'),
+        style: 'destructive',
+        onPress: async () => {
+          setFeedback({ busy: true, ok: true });
+          const result = await removeParticipant(v.id, p.id);
+          setFeedback(null);
+          if (!result.ok) Alert.alert(t('remove_participant_title'), result.error);
+        },
+      },
+    ]);
   }
   return (
     <Page title={t('manage_vihar_title')} goBack={goBack} right={<AdminChip />}>
@@ -358,6 +390,7 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
       <View style={s.card}>
         <Text style={s.heading} accessibilityRole="header">{t('your_participation_title')}</Text>
         {isErrorMsg && <Text accessibilityRole="alert" style={s.error}>{feedback.error}</Text>}
+        {isOkMsg && <Text accessibilityLiveRegion="polite" style={s.feedbackOk}>{feedback.message}</Text>}
         {ended ? (
           <Text style={s.body}>{t('ended_body')}</Text>
         ) : registered ? (
@@ -380,6 +413,10 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
             ) : (
               <PrimaryButton title={t('check_in_today_btn')} disabled={feedback?.busy} onPress={() => act(markAttendance)} />
             )}
+            {!isOrganiser && !hasVerifiedSelfAtt && (
+              <SecondaryButton danger icon="exit-outline" title={t('withdraw_btn')}
+                disabled={feedback?.busy} onPress={confirmWithdrawSelf} />
+            )}
           </>
         ) : (
           <>
@@ -394,31 +431,36 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         {active && <Text style={s.body} accessibilityLiveRegion="polite">{t('present_total', { n: presentCount, total: roster.length })}</Text>}
         {roster.length === 0 ? (
           <Text style={s.body}>{t('no_roster_body')}</Text>
-        ) : roster.map(p => {
+        ) : roster.map((p, idx) => {
           const record = records.get(p.id);
           const attended = record?.verified;
           const label = attended ? t(active ? 'present_today' : 'attended_word') : t(record ? 'awaiting_admin' : 'registered_status_word');
           return (
-            <View key={p.id} style={{ gap: 8 }}>
-            <Pressable accessibilityRole="button"
-              accessibilityLabel={`${p.name}, ${label}`}
-              onPress={() => navigate('member', { userId: p.id })}
-              style={({ pressed }) => [s.rosterRow, pressed && s.pressed]}>
-              <Avatar name={p.name} size={48} color={COLORS.primaryDeep} />
-              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                <Text style={s.rowTitle}>
-                  {p.name}{v.createdBy === p.id ? ` · ${t('organiser_word')}` : ''}{p.id === currentUser.id ? ` · ${t('you_suffix')}` : ''}
-                </Text>
-                {!!p.city && <Text style={s.meta}>{p.city}</Text>}
-                <Text style={attended ? s.youText : s.meta}>{label}</Text>
-              </View>
-              <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.primaryDeep} />
-            </Pressable>
-            {active && (attended
-              ? <SecondaryButton title={t('undo_present')} accessibilityLabel={t('undo_present') + ' · ' + p.name}
-                  disabled={feedback?.busy} onPress={() => updateAttendance(p, false)} />
-              : <PrimaryButton title={t('mark_present')} accessibilityLabel={t('mark_present') + ' · ' + p.name}
-                  disabled={feedback?.busy} onPress={() => updateAttendance(p, true)} />)}
+            <View key={p.id} style={[s.rosterItem, idx > 0 && s.rosterItemSep]}>
+              <Pressable accessibilityRole="button"
+                accessibilityLabel={`${p.name}, ${label}`}
+                onPress={() => navigate('member', { userId: p.id })}
+                style={({ pressed }) => [s.rosterRow, pressed && s.pressed]}>
+                <Avatar name={p.name} size={48} color={COLORS.primaryDeep} />
+                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                  <Text style={s.rowTitle}>
+                    {p.name}{v.createdBy === p.id ? ` · ${t('organiser_word')}` : ''}{p.id === currentUser.id ? ` · ${t('you_suffix')}` : ''}
+                  </Text>
+                  {!!p.city && <Text style={s.meta}>{p.city}</Text>}
+                  <Text style={attended ? s.youText : s.meta}>{label}</Text>
+                </View>
+                <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.primaryDeep} />
+              </Pressable>
+              {active && (attended
+                ? <SecondaryButton title={t('undo_present')} accessibilityLabel={t('undo_present') + ' · ' + p.name}
+                    disabled={feedback?.busy} onPress={() => updateAttendance(p, false)} />
+                : <PrimaryButton title={t('mark_present')} accessibilityLabel={t('mark_present') + ' · ' + p.name}
+                    disabled={feedback?.busy} onPress={() => updateAttendance(p, true)} />)}
+              {!ended && v.createdBy !== p.id && (
+                <SecondaryButton danger icon="person-remove-outline" title={t('remove_participant_btn')}
+                  accessibilityLabel={t('remove_participant_btn') + ' · ' + p.name}
+                  disabled={feedback?.busy} onPress={() => confirmRemoveParticipant(p)} />
+              )}
             </View>
           );
         })}
@@ -583,11 +625,14 @@ const s = StyleSheet.create({
   manageIcon: { marginTop: 2 },
   manageLabel: { fontFamily: FONTS.regular, fontSize: 15, lineHeight: 20, color: COLORS.muted },
   manageValue: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 23, color: COLORS.ink },
+  rosterItem: { gap: 8 },
+  rosterItemSep: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 12, marginTop: 4 },
   rosterRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 60, paddingVertical: 6 },
   segment: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   dayDot: { minWidth: 44, minHeight: 44, borderRadius: 999, backgroundColor: COLORS.primaryDeep, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
   dayText: { color: '#FFFFFF', fontFamily: FONTS.bold, fontSize: 17 },
   error: { fontFamily: FONTS.bold, color: COLORS.red, fontSize: 16, lineHeight: 22 },
+  feedbackOk: { fontFamily: FONTS.medium, fontSize: 16, lineHeight: 22, color: COLORS.green, backgroundColor: COLORS.greenBg, padding: 12, borderRadius: 10 },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   listCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 18 },
   photo: { width: '100%', aspectRatio: 4 / 3, borderRadius: 12, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },

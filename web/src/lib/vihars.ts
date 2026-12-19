@@ -1,8 +1,62 @@
-import type { Registration, Vihar } from '../api/schemas';
+import type { Attendance, Registration, User, Vihar } from '../api/schemas';
 
 export type ViharStatus = 'planned' | 'active' | 'completed';
 
 export type StatusFilter = ViharStatus | 'all';
+
+export type Participant = {
+  user: User;
+  isOrganiser: boolean;
+  hasVerifiedAttendance: boolean;
+  hasCheckIn: boolean;
+};
+
+export function canManageParticipants(role: string): boolean {
+  return role === 'Super Admin' || role === 'State Admin';
+}
+
+export function participantsFor(
+  vihar: Vihar,
+  registrations: Registration[],
+  users: User[],
+  attendance: Attendance[],
+): Participant[] {
+  const userById = new Map(users.map(user => [user.id, user]));
+  const attendanceByUser = new Map<string, { hasCheckIn: boolean; hasVerifiedAttendance: boolean }>();
+
+  for (const record of attendance) {
+    if (record.viharId !== vihar.id) continue;
+    const entry = attendanceByUser.get(record.userId) ?? { hasCheckIn: false, hasVerifiedAttendance: false };
+    entry.hasCheckIn = true;
+    if (record.verified) entry.hasVerifiedAttendance = true;
+    attendanceByUser.set(record.userId, entry);
+  }
+
+  const seen = new Set<string>();
+  const participants: Participant[] = [];
+
+  for (const registration of registrations) {
+    if (registration.viharId !== vihar.id) continue;
+    if (seen.has(registration.userId)) continue;
+    seen.add(registration.userId);
+
+    const user = userById.get(registration.userId);
+    if (!user) continue;
+
+    const flags = attendanceByUser.get(user.id);
+    participants.push({
+      user,
+      isOrganiser: Boolean(vihar.createdBy && vihar.createdBy === user.id),
+      hasVerifiedAttendance: flags?.hasVerifiedAttendance ?? false,
+      hasCheckIn: flags?.hasCheckIn ?? false,
+    });
+  }
+
+  return participants.sort((a, b) => {
+    if (a.isOrganiser !== b.isOrganiser) return a.isOrganiser ? -1 : 1;
+    return a.user.name.localeCompare(b.user.name);
+  });
+}
 
 export function indiaToday(): string {
   return new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);

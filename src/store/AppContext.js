@@ -326,6 +326,8 @@ export function AppProvider({ children }) {
     createVihar: data => submit('/vihars', data),
     isRegistered: (viharId, userId) => !!state?.registrations?.some(r => r.viharId === viharId && r.userId === userId),
     registerForVihar: viharId => submit('/register', { viharId }),
+    withdrawRegistration: viharId => submit('/register/withdraw', { viharId }),
+    removeParticipant: (viharId, userId) => submit('/register/remove', { viharId, userId }),
     addSaint: data => submit('/saints', data),
     setPresent: (viharId, userId, present) => submit('/attendance/admin', { viharId, userId, present }),
     markAttendance: viharId => submit('/attendance', { viharId }),

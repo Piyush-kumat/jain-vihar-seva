@@ -61,7 +61,7 @@ async function handle(request, db, secret) {
   }
   const photo = path === '/photo';
   const read = path === '/state' || photo;
-  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/vihars/photo','/vihars/photo/remove','/photo','/register','/attendance','/attendance/admin','/saints'].includes(path), 'Not found.',404);
+  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/vihars/photo','/vihars/photo/remove','/photo','/register','/register/withdraw','/register/remove','/attendance','/attendance/admin','/saints'].includes(path), 'Not found.',404);
   check(request.method === (read ? 'GET' : 'POST'),'Method not allowed.',405);
   const raw = await request.text();
   // A group photo arrives as a base64 data URL, so that one route gets more room.
@@ -180,6 +180,34 @@ async function handle(request, db, secret) {
       id,name,optionalText(body.order,'the order',100),optionalText(body.city,'the city',100),
       optionalText(body.note,'the note',1500)).run();
   }
+  if (path === '/register/withdraw') {
+    const viharId = trimId(body.viharId,'Choose a Vihar.');
+    const v = await sql("SELECT id,created_by FROM vihars WHERE id=? AND approval_status='approved' AND status!='cancelled' AND end_date>=?",viharId,day()).first();
+    check(v,'This Vihar is no longer open.');
+    check(v.created_by !== actor.id,'The organiser cannot withdraw from their own Vihar.');
+    check(await sql('SELECT 1 FROM registrations WHERE vihar_id=? AND user_id=?',v.id,actor.id).first(),'You are not registered for this Vihar.',404);
+    check(!await sql('SELECT 1 FROM attendance WHERE vihar_id=? AND user_id=? AND verified=1',v.id,actor.id).first(),'You cannot withdraw after your attendance is verified.');
+    await db.batch([
+      sql('DELETE FROM attendance WHERE vihar_id=? AND user_id=?',v.id,actor.id),
+      sql('DELETE FROM registrations WHERE vihar_id=? AND user_id=?',v.id,actor.id)
+    ]);
+    id = v.id;
+  }
+  if (path === '/register/remove') {
+    check(admin(actor.role),'Only admins can remove participants.',403);
+    const viharId = trimId(body.viharId,'Choose a Vihar.');
+    const targetId = trimId(body.userId,'Choose a person.');
+    const v = await sql("SELECT id,end_date,created_by FROM vihars WHERE id=? AND approval_status='approved' AND status!='cancelled'",viharId).first();
+    check(v,'Vihar not found.',404);
+    check(v.end_date >= day(),'This Vihar is no longer open.');
+    check(v.created_by !== targetId,'The organiser cannot be removed from their own Vihar.');
+    check(await sql('SELECT 1 FROM registrations WHERE vihar_id=? AND user_id=?',v.id,targetId).first(),'This member is not registered for this Vihar.',404);
+    await db.batch([
+      sql('DELETE FROM attendance WHERE vihar_id=? AND user_id=?',v.id,targetId),
+      sql('DELETE FROM registrations WHERE vihar_id=? AND user_id=?',v.id,targetId)
+    ]);
+    id = v.id;
+  }
   if (path === '/register' || path === '/attendance') {
     const v = await sql("SELECT id,start_date FROM vihars WHERE id=? AND approval_status='approved' AND status!='cancelled' AND end_date>=?",fieldId(body.viharId),day()).first();
     check(v,'This Vihar is no longer open.');
@@ -195,6 +223,10 @@ async function handle(request, db, secret) {
 function fieldId(value) {
   check(typeof value === 'string' && value.length <= 100,'Choose a Vihar.');
   return value;
+}
+function trimId(value, message) {
+  check(typeof value === 'string' && value.trim() && value.length <= 100,message);
+  return value.trim();
 }
 function optionalText(value, label, max) {
   if (value === undefined || value === null) return null;
