@@ -13,6 +13,12 @@ const MUTED = COLORS.muted;
 const GREEN = COLORS.green;
 const PENDING_INK = '#92400E';
 
+const START_SLOTS = {
+  morning: { labelKey: 'slot_morning', icon: 'sunny-outline' },
+  afternoon: { labelKey: 'slot_afternoon', icon: 'partly-sunny-outline' },
+  evening: { labelKey: 'slot_evening', icon: 'moon-outline' },
+};
+
 export function Page({ title, right, goBack, children }) {
   const { t } = useApp();
   const { width, fontScale } = useWindowDimensions();
@@ -68,7 +74,7 @@ function Stop({ label, city, date, first }) {
 }
 
 export function RouteCard({ vihar, onPress, featured }) {
-  const { state, currentUser, isRegistered, t, language } = useApp();
+  const { state, currentUser, isRegistered, t, tp, language } = useApp();
   const today = todayISO();
   const ended = vihar.endDate && vihar.endDate < today;
   const active = !ended && vihar.status === 'active';
@@ -77,8 +83,17 @@ export function RouteCard({ vihar, onPress, featured }) {
   const todayRec = state.attendance.find(a => a.viharId === vihar.id && a.userId === currentUser.id && a.date === today);
   const todayLabel = todayRec ? t(todayRec.verified ? 'marked_present_today' : 'checkin_awaiting_short') : t('registered_word');
   const action = ended || todayRec || (joined && !active) ? t('action_view_details') : joined ? t('action_view_checkin') : t('action_view_register');
+  const sadhuText = [
+    String(vihar.sadhuName || '').trim(),
+    vihar.sadhuCount > 0 ? tp('sadhu_count_value', vihar.sadhuCount) : '',
+  ].filter(Boolean).join(' · ');
+  const slot = START_SLOTS[vihar.startSlot] || null;
+  const slotLabel = slot ? t(slot.labelKey) : '';
   const cardA11yLabel = [
-    status, t('a11y_from', { city: vihar.startCity }), formatDate(vihar.startDate, language),
+    status,
+    slotLabel && `${t('start_slot_word')}: ${slotLabel}`,
+    sadhuText,
+    t('a11y_from', { city: vihar.startCity }), formatDate(vihar.startDate, language),
     t('a11y_to', { city: vihar.destination }), formatDate(vihar.endDate, language), t('a11y_km', { km: vihar.distanceKm }),
     featured && vihar.schedule, joined && todayLabel,
   ].filter(Boolean).join('. ');
@@ -88,15 +103,29 @@ export function RouteCard({ vihar, onPress, featured }) {
         accessibilityLabel={cardA11yLabel}
         style={({ pressed }) => [s.cardBody, pressed && s.pressed]}>
         <View style={s.row}>
-          <Text style={[
-            s.status,
-            active ? { color: GREEN } : ended ? { color: MUTED } : { color: PRIMARY_DEEP },
-          ]}>{status}</Text>
+          <View style={s.statusGroup}>
+            <Text style={[
+              s.status,
+              active ? { color: GREEN } : ended ? { color: MUTED } : { color: PRIMARY_DEEP },
+            ]}>{status}</Text>
+            {!!slot && (
+              <View style={s.slotPill}>
+                <Ionicons accessible={false} name={slot.icon} size={16} color={PRIMARY_DEEP} />
+                <Text style={s.slotPillText}>{slotLabel}</Text>
+              </View>
+            )}
+          </View>
           <View style={s.inline}>
             <Ionicons accessible={false} name="footsteps-outline" size={21} color={PRIMARY_DEEP} />
             <Text style={s.distance}>{vihar.distanceKm} km</Text>
           </View>
         </View>
+        {!!sadhuText && (
+          <View style={s.sadhuRow}>
+            <Ionicons accessible={false} name="flower-outline" size={20} color={PRIMARY_DEEP} style={s.sadhuIcon} />
+            <Text style={s.sadhuText}>{sadhuText}</Text>
+          </View>
+        )}
         <View>
           <Stop label={t('from_word')} city={vihar.startCity} date={vihar.startDate} first />
           <Stop label={t('to_word')} city={vihar.destination} date={vihar.endDate} />
@@ -179,6 +208,32 @@ const s = StyleSheet.create({
   },
   pressed: { opacity: 0.74 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
+  statusGroup: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, flexShrink: 1 },
+  slotPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: COLORS.cream,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  slotPillText: { fontFamily: FONTS.bold, fontSize: 14, lineHeight: 18, color: PRIMARY_DEEP },
+  sadhuRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    backgroundColor: COLORS.creamLight,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+  },
+  sadhuIcon: { marginTop: 2 },
+  sadhuText: { flex: 1, fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: INK },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   status: { fontFamily: FONTS.bold, fontSize: 18, color: PRIMARY_DEEP },
   distance: { fontFamily: FONTS.bold, fontSize: 18, color: INK },

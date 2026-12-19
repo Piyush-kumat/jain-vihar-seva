@@ -57,6 +57,9 @@ export function posterHtml(poster, options = {}) {
     renderId,
     photoDataUrl,
     title: clean(poster.title, 96),
+    sadhuName: clean(poster.sadhuName, 76),
+    sadhuCount: Math.max(0, Math.round(Number(poster.sadhuCount) || 0)),
+    startSlotLabel: clean(poster.startSlotLabel, 24),
     route: clean(poster.route, 100),
     startCity: clean(poster.startCity, 42),
     destination: clean(poster.destination, 42),
@@ -75,6 +78,16 @@ export function posterHtml(poster, options = {}) {
       brand: 'Vihar Hub',
       tagline: clean(poster.labels?.tagline || 'Jain Vihar Seva', 36),
       statusBadge: clean(poster.labels?.statusBadge || '', 36),
+      sadhuLabel: clean(poster.labels?.sadhuLabel || 'Sadhu / Sadhvi Ji', 28),
+      sadhuCountBadge: clean(
+        poster.labels?.sadhuCountBadge
+          || (Number(poster.sadhuCount) > 0
+            ? (Math.round(Number(poster.sadhuCount)) === 1
+              ? '1 Sadhu / Sadhvi'
+              : Math.round(Number(poster.sadhuCount)) + ' Sadhu / Sadhvis')
+            : ''),
+        32,
+      ),
       from: clean(poster.labels?.from || 'From', 18),
       to: clean(poster.labels?.to || 'To', 18),
       route: clean(poster.labels?.route || 'Route', 20),
@@ -712,16 +725,17 @@ function drawMetaStrip(startX,yCenter,maxW,color,iconColor){
   x.textBaseline='middle';
   x.fillStyle=color;
   let cx=startX;
-  if(D.dates){
+  const dateAndSlot=[D.dates,D.startSlotLabel].filter(Boolean).join(' · ');
+  if(dateAndSlot){
     drawCalendarIcon(cx+10,yCenter,18,iconColor);
     cx+=28;
-    const dateMax=D.sanghName?Math.min(maxW*0.48,360):maxW-28;
-    const dStr=truncateText(D.dates,dateMax);
+    const dateMax=D.sanghName?Math.min(maxW*0.54,420):maxW-28;
+    const dStr=truncateText(dateAndSlot,dateMax);
     x.fillText(dStr,cx,yCenter+1);
     cx+=x.measureText(dStr).width;
   }
   if(D.sanghName){
-    if(D.dates){
+    if(dateAndSlot){
       x.fillStyle=iconColor;
       x.beginPath();x.arc(cx+18,yCenter,3,0,Math.PI*2);x.fill();
       cx+=36;
@@ -739,6 +753,7 @@ function drawMetaStrip(startX,yCenter,maxW,color,iconColor){
 
 function render(photoImg){
   const hasPhoto=!!photoImg;
+  const hasSadhu=!!(D.sadhuName||D.sadhuCount>0);
 
   // 1. Background parchment / obsidian gradient
   const bg=x.createLinearGradient(0,0,0,H);
@@ -765,7 +780,7 @@ function render(photoImg){
     drawBrandTopBar(framed?70:62,false);
 
     // Framed editorial group photo hero card
-    const px=PAD,py=framed?118:112,pw=INNER,ph=framed?386:394,pr=26;
+    const px=PAD,py=framed?118:112,pw=INNER,ph=hasSadhu?(framed?362:370):(framed?386:394),pr=26;
     x.save();
     x.shadowColor=T.dark?'rgba(0,0,0,0.52)':'rgba(84,36,8,0.22)';
     x.shadowBlur=32;x.shadowOffsetY=14;
@@ -942,6 +957,71 @@ function render(photoImg){
     drawCornerFiligree(W-26,26,34,-1,1,flColor,flAlpha);
     drawCornerFiligree(26,H-40,34,1,-1,flColor,flAlpha);
     drawCornerFiligree(W-26,H-40,34,-1,-1,flColor,flAlpha);
+  }
+
+  // 2b. Sadhu / Sadhvi Honor Strip Card
+  if(hasSadhu){
+    const sadhuH=74;
+    drawCard(PAD,cursorY,INNER,sadhuH,20,T.cardBg,T.cardStroke,1.5,true);
+    const midY=cursorY+sadhuH/2;
+
+    // Subtle gold/saffron left accent bar
+    rrect(PAD+12,cursorY+12,6,sadhuH-24,3);
+    x.fillStyle=D.theme==='royal'?T.gold:T.accent;
+    x.fill();
+
+    // Left circular lotus medallion (r = 22)
+    const medCx=PAD+52;
+    x.save();
+    x.beginPath();x.arc(medCx,midY,22,0,Math.PI*2);
+    x.fillStyle=D.theme==='royal'?'rgba(245,197,85,0.14)':T.goldSoft;
+    x.fill();
+    x.strokeStyle=D.theme==='royal'?'rgba(245,197,85,0.42)':'#e8be66';
+    x.lineWidth=1.4;x.stroke();
+    drawLotus(medCx,midY,25,D.theme==='royal'?'#f7cf6c':T.accent,1.8);
+    x.restore();
+
+    // High-contrast right count pill badge when Sadhu / Sadhvi name & count are both present
+    const showPill=D.sadhuCount>0&&!!D.sadhuName&&!!D.labels.sadhuCountBadge;
+    let pillReserved=0;
+    if(showPill){
+      x.save();
+      x.font='700 18px '+UI;
+      const pillText=truncateText(D.labels.sadhuCountBadge,240);
+      const tw=x.measureText(pillText).width;
+      const pillW=tw+36;
+      const pillH=38;
+      const pillX=PAD+INNER-24-pillW;
+      const pillY=midY-pillH/2;
+      rrect(pillX,pillY,pillW,pillH,pillH/2);
+      x.fillStyle=D.theme==='royal'?'rgba(245,197,85,0.16)':T.goldSoft;
+      x.fill();
+      x.strokeStyle=T.gold;
+      x.lineWidth=1.5;x.stroke();
+      x.fillStyle=D.theme==='royal'?'#f8d47c':T.accent;
+      x.textBaseline='middle';
+      x.textAlign='center';
+      x.fillText(pillText,pillX+pillW/2,midY+1);
+      x.restore();
+      pillReserved=pillW+20;
+    }
+
+    // Tracked eyebrow + main Sadhu / Sadhvi name (or count badge if name is absent)
+    const textX=PAD+88;
+    const textMaxW=Math.max(120,INNER-88-24-pillReserved);
+    const mainLine=D.sadhuName||D.labels.sadhuCountBadge;
+    x.save();
+    x.textBaseline='alphabetic';
+    x.textAlign='left';
+    x.font='700 13px '+UI;
+    x.fillStyle=T.faint;
+    drawTracked(D.labels.sadhuLabel.toUpperCase(),textX,cursorY+25,1.8,'left');
+    x.font='700 26px '+DISPLAY;
+    x.fillStyle=T.ink;
+    x.fillText(truncateText(mainLine,textMaxW),textX,cursorY+56);
+    x.restore();
+
+    cursorY+=sadhuH+16;
   }
 
   // 3. Visual Journey Route Showcase Card
@@ -1266,7 +1346,7 @@ function render(photoImg){
   const usableRollH=rollBottom-rollPadY-ry;
   const hasAbsent=D.absentNames.length>0;
   const celebrateFull=D.absentNames.length===0&&D.presentNames.length>0&&D.absent===0;
-  const roomy=D.presentNames.length>0&&D.presentNames.length<=12&&!hasPhoto;
+  const roomy=D.presentNames.length>0&&D.presentNames.length<=12&&!hasPhoto&&!hasSadhu;
 
   const presentCfg={
     h:roomy?46:42,gapX:roomy?12:10,gapY:roomy?13:10,padL:roomy?46:43,padR:roomy?20:18,maxChipTextW:250,avatar:true,

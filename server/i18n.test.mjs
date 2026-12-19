@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { STRINGS, translateServerError } from '../src/i18n.js';
+import { STRINGS, translatePlural, translateServerError } from '../src/i18n.js';
 
 const fields = text => (text.match(/\{\w+\}/g) || []).sort();
+const hasEmoji = text => /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(text);
 for (const locale of ['hi', 'mr']) {
   test(locale + ' has every English message and interpolation field', () => {
     const entries = STRINGS[locale];
@@ -13,6 +14,14 @@ for (const locale of ['hi', 'mr']) {
     }
   });
 }
+
+test('no locale string contains emojis', () => {
+  for (const [locale, entries] of Object.entries(STRINGS)) {
+    for (const [key, text] of Object.entries(entries)) {
+      assert.equal(hasEmoji(text), false, `${locale}.${key} contains emoji`);
+    }
+  }
+});
 
 test('profile server errors translate cleanly into Hindi and Marathi', () => {
   const cases = [
@@ -42,4 +51,26 @@ test('withdraw and participant removal server errors translate cleanly into Hind
       assert.equal(translateServerError(locale, message), STRINGS[locale][key]);
     }
   }
+});
+
+test('sadhu and start-slot server errors translate cleanly into Hindi and Marathi', () => {
+  const cases = [
+    ['Check the Sadhu / Sadhvi name.', 'val_sadhu_name'],
+    ['Enter the number of Sadhu / Sadhvi Ji (1–500).', 'val_sadhu_count'],
+    ['Choose Morning, Afternoon or Evening for Vihar start time.', 'val_start_slot'],
+  ];
+  for (const locale of ['hi', 'mr']) {
+    for (const [message, key] of cases) {
+      assert.equal(translateServerError(locale, message), STRINGS[locale][key]);
+    }
+  }
+});
+
+test('sadhu_count_value pluralises cleanly across locales', () => {
+  assert.equal(translatePlural('en', 'sadhu_count_value', 1), '1 Sadhu / Sadhvi');
+  assert.equal(translatePlural('en', 'sadhu_count_value', 5), '5 Sadhu / Sadhvis');
+  assert.equal(translatePlural('hi', 'sadhu_count_value', 1), '1 साधु / साध्वीजी');
+  assert.equal(translatePlural('hi', 'sadhu_count_value', 5), '5 साधु / साध्वीजी');
+  assert.equal(translatePlural('mr', 'sadhu_count_value', 1), '1 साधू / साध्वीजी');
+  assert.equal(translatePlural('mr', 'sadhu_count_value', 5), '5 साधू / साध्वीजी');
 });

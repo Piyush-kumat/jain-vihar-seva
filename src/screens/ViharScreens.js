@@ -13,6 +13,12 @@ import { AuthedImage } from '../components/AuthedImage';
 // Mistral editorial palette (DESIGN.md): ink text on white/cream panels,
 // primaryDeep orange for icons and actions. White on primaryDeep passes AA
 // (5.0:1); white on primary (#fa520f, 3.3:1) does not at button label sizes.
+const START_SLOTS = {
+  morning: { labelKey: 'slot_morning', icon: 'sunny-outline' },
+  afternoon: { labelKey: 'slot_afternoon', icon: 'partly-sunny-outline' },
+  evening: { labelKey: 'slot_evening', icon: 'moon-outline' },
+};
+
 function SectionCard({ icon, title, children }) {
   return (
     <View style={styles.card}>
@@ -62,7 +68,7 @@ export function ViharListScreen({ navigate }) {
 // Screen 3 - Vihar Details
 export function ViharDetailScreen({ viharId, navigate, goBack }) {
   const { state, currentUser, userById, sanghById, registerForVihar, withdrawRegistration, isRegistered, markAttendance,
-    photoSource, t, language } = useApp();
+    photoSource, t, tp, language } = useApp();
   const v = state.vihars.find((x) => x.id === viharId && x.approvalStatus === 'approved');
   const [feedback, setFeedback] = useState(null);
   const [photoNote, setPhotoNote] = useState(null);
@@ -103,6 +109,9 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
   const isOrganiser = !!v.createdBy && v.createdBy === currentUser.id;
   const ended = v.status === 'completed';
   const segments = Array.isArray(v.routeSegments) ? v.routeSegments : [];
+  const sadhuName = String(v.sadhuName || '').trim();
+  const slot = START_SLOTS[v.startSlot] || null;
+  const scheduleText = String(v.schedule || '').trim();
   async function act(action) {
     setFeedback({ busy: true, ok: true });
     const res = await action(v.id);
@@ -128,6 +137,12 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
       <View style={styles.card}>
         <Text style={styles.routeTitle}>{v.title}</Text>
         <Text style={styles.body}>{t('route_line', { start: v.startCity, dest: v.destination, km: totalKm })}</Text>
+        {!!sadhuName && (
+          <InfoRow icon="person-outline" label={t('sadhu_name_word')} value={sadhuName} />
+        )}
+        {v.sadhuCount > 0 && (
+          <InfoRow icon="people-circle-outline" label={t('sadhu_count_word')} value={tp('sadhu_count_value', v.sadhuCount)} />
+        )}
         <InfoRow
           icon="calendar-outline"
           label={t('dates_word')}
@@ -138,7 +153,17 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
       </View>
 
       <SectionCard icon="time-outline" title={t('assembly_schedule_title')}>
-        <Text style={styles.body}>{v.schedule || t('schedule_tba')}</Text>
+        {!!slot && (
+          <View style={styles.slotBadge}>
+            <Ionicons accessible={false} name={slot.icon} size={22} color={COLORS.primaryDeep} />
+            <Text style={styles.slotBadgeText}>{t('start_slot_word')}: {t(slot.labelKey)}</Text>
+          </View>
+        )}
+        {!!scheduleText ? (
+          <Text style={styles.body}>{scheduleText}</Text>
+        ) : !slot ? (
+          <Text style={styles.body}>{t('schedule_tba')}</Text>
+        ) : null}
       </SectionCard>
 
       {!!v.photoVersion && (
@@ -344,6 +369,26 @@ const styles = StyleSheet.create({
     fontSize: 18,
     lineHeight: 24,
     color: COLORS.ink,
+    flexShrink: 1,
+  },
+  slotBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 8,
+    backgroundColor: COLORS.cream,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    marginBottom: 10,
+  },
+  slotBadgeText: {
+    fontFamily: FONTS.bold,
+    fontSize: 17,
+    lineHeight: 23,
+    color: COLORS.primaryDeep,
     flexShrink: 1,
   },
   body: {

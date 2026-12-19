@@ -1,7 +1,7 @@
 import Text from '../components/AppText';
 import { GoogleMapsButton, PlaceField, RoutePreview } from '../components/WalkingMap';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { BackHandler, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Ionicons } from '@expo/vector-icons';
 import { Page } from '../components/Accessible';
@@ -137,6 +137,62 @@ function DateField({ label, value, onPress }) {
   );
 }
 
+const START_SLOTS = [
+  { key: 'morning', labelKey: 'slot_morning', icon: 'sunny-outline' },
+  { key: 'afternoon', labelKey: 'slot_afternoon', icon: 'partly-sunny-outline' },
+  { key: 'evening', labelKey: 'slot_evening', icon: 'moon-outline' },
+];
+const START_SLOT_MAP = Object.fromEntries(START_SLOTS.map(item => [item.key, item]));
+
+function StartSlotDropdown({ value, open, setOpen, onSelect }) {
+  const { t } = useApp();
+  const selected = START_SLOT_MAP[value] || null;
+  return (
+    <View style={s.dropdownWrap}>
+      <Text style={s.dateLabel}>{t('start_slot_label')}</Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${t('start_slot_label')}: ${selected ? t(selected.labelKey) : t('start_slot_placeholder')}`}
+        accessibilityState={{ expanded: open, selected: !!selected }}
+        onPress={() => { Keyboard.dismiss(); setOpen(!open); }}
+        style={({ pressed }) => [s.dateButton, open && s.dropdownTriggerOpen, pressed && s.pressed]}
+      >
+        <Ionicons accessible={false} name={selected ? selected.icon : 'time-outline'} size={24} color={COLORS.primaryDeep} />
+        <Text style={[s.dateButtonText, !selected && s.dropdownPlaceholder]}>
+          {selected ? t(selected.labelKey) : t('start_slot_placeholder')}
+        </Text>
+        <Ionicons accessible={false} name={open ? 'chevron-up' : 'chevron-down'} size={22} color={COLORS.muted} />
+      </Pressable>
+      {open && (
+        <View style={s.dropdownList} accessibilityRole="radiogroup" accessibilityLabel={t('start_slot_label')}>
+          {START_SLOTS.map((item, idx) => {
+            const active = item.key === value;
+            return (
+              <Pressable
+                key={item.key}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: active }}
+                accessibilityLabel={t(item.labelKey)}
+                onPress={() => { Keyboard.dismiss(); onSelect(item.key); setOpen(false); }}
+                style={({ pressed }) => [
+                  s.dropdownItem,
+                  idx > 0 && s.dropdownItemSep,
+                  active && s.dropdownItemActive,
+                  pressed && s.pressed,
+                ]}
+              >
+                <Ionicons accessible={false} name={item.icon} size={22} color={active ? COLORS.primaryDeep : COLORS.muted} />
+                <Text style={[s.dropdownItemText, active && s.dropdownItemTextActive]}>{t(item.labelKey)}</Text>
+                {active && <Ionicons accessible={false} name="checkmark" size={22} color={COLORS.primaryDeep} />}
+              </Pressable>
+            );
+          })}
+        </View>
+      )}
+    </View>
+  );
+}
+
 let nextRowId = 1;
 const makeRow = (fields = {}) => ({
   id: nextRowId++,
@@ -214,12 +270,29 @@ function reconcileRow(row, oldPins, newPins, extra = {}) {
 export function PublishScreen({ active, goBack, onPublished, initial }) {
   const { state, createVihar, editVihar, t, tp, language } = useApp();
   const sanghs = state?.sanghs || [];
+  const approvedSaints = (state?.saints || []).filter(st => (!st.status || st.status === 'approved') && String(st.name || '').trim());
   const [form, setForm] = useState(initial ? {
-    title: initial.title, startCity: initial.startCity, startDate: initial.startDate, endDate: initial.endDate,
-    sanghId: initial.sanghId, schedule: initial.schedule || '', routeNote: initial.routeNote || '',
+    title: initial.title,
+    sadhuName: initial.sadhuName || '',
+    sadhuCount: initial.sadhuCount != null ? String(initial.sadhuCount) : '',
+    startCity: initial.startCity,
+    startDate: initial.startDate,
+    endDate: initial.endDate,
+    startSlot: initial.startSlot || '',
+    sanghId: initial.sanghId,
+    schedule: initial.schedule || '',
+    routeNote: initial.routeNote || '',
   } : {
-    title: '', startCity: '', startDate: todayISO(), endDate: todayISO(),
-    sanghId: sanghs[0]?.id, schedule: '', routeNote: '',
+    title: '',
+    sadhuName: '',
+    sadhuCount: '1',
+    startCity: '',
+    startDate: todayISO(),
+    endDate: todayISO(),
+    startSlot: '',
+    sanghId: sanghs[0]?.id,
+    schedule: '',
+    routeNote: '',
   });
   const [route, setRoute] = useState(() => initial?.routeSegments?.length
     ? initial.routeSegments.map(r => makeRow({
@@ -233,6 +306,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const [errors, setErrors] = useState([]);
   const [busy, setBusy] = useState(false);
   const [pickerFor, setPickerFor] = useState(null); // 'startDate' | 'endDate' | null
+  const [slotOpen, setSlotOpen] = useState(false);
 
   const [step, setStep] = useState(1);
   const [startPoint, setStartPoint] = useState(() => normalizePoint(initial?.routeSegments?.[0]?.pins?.[0]));
@@ -401,6 +475,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const changeStep = useCallback(value => {
     setErrors([]);
     setPickerFor(null);
+    setSlotOpen(false);
     setStep(value);
   }, []);
   const back = useCallback(() => {
@@ -409,7 +484,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     else goBack();
   }, [step, busy, goBack, changeStep]);
   useEffect(() => {
-    if (!active) { setPickerFor(null); return; }
+    if (!active) { setPickerFor(null); setSlotOpen(false); return; }
     const listener = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
     return () => listener.remove();
   }, [active, back]);
@@ -436,17 +511,46 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     value: form[name],
     onChangeText: value => { setForm(f => ({ ...f, [name]: value })); if (errors.length) setErrors([]); },
   });
+  const countDigits = String(form.sadhuCount ?? '').trim();
+  const parsedCount = /^\d+$/.test(countDigits) ? Number(countDigits) : null;
+  const decDisabled = parsedCount == null || parsedCount <= 1;
+  const incDisabled = parsedCount != null && parsedCount >= 500;
+  const onSadhuCountChange = text => {
+    const digits = String(text || '').replace(/[^0-9]/g, '').slice(0, 3);
+    setForm(f => ({ ...f, sadhuCount: digits }));
+    if (errors.length) setErrors([]);
+  };
+  const stepSadhuCount = delta => {
+    setForm(f => {
+      const raw = String(f.sadhuCount ?? '').trim();
+      const cur = /^\d+$/.test(raw) ? Number(raw) : (delta > 0 ? 0 : 2);
+      const next = Math.max(1, Math.min(500, cur + delta));
+      return { ...f, sadhuCount: String(next) };
+    });
+    if (errors.length) setErrors([]);
+  };
 
   function validate(through = 4) {
     const errs = [];
     if (!form.title.trim() || form.title.length > 150) errs.push(t('val_vihar_name'));
+    const trimmedSadhuName = form.sadhuName.trim();
+    if (!initial ? (!trimmedSadhuName || form.sadhuName.length > 150) : form.sadhuName.length > 150) {
+      errs.push(t('val_sadhu_name'));
+    }
+    const rawCount = String(form.sadhuCount ?? '').trim();
+    const countOk = /^\d+$/.test(rawCount) && Number(rawCount) >= 1 && Number(rawCount) <= 500;
+    if (!initial ? !countOk : (rawCount !== '' && !countOk)) {
+      errs.push(t('val_sadhu_count'));
+    }
     if (!sanghs.some(sg => sg.id === form.sanghId)) errs.push(t('val_sangh'));
     if (through === 1) return errs;
     const datesOk = validDate(form.startDate) && validDate(form.endDate);
     if (!datesOk) errs.push(t('val_dates'));
     else if (form.endDate < form.startDate) errs.push(t('val_end_before_start'));
     else if (!initial && form.endDate < todayISO()) errs.push(t('val_end_past'));
-    if (!form.schedule.trim() || form.schedule.length > 1500) errs.push(t('val_schedule'));
+    const hasStartSlot = ['morning', 'afternoon', 'evening'].includes(form.startSlot);
+    if (!hasStartSlot && (!initial || !form.schedule.trim())) errs.push(t('val_start_slot'));
+    if (form.schedule.length > 1500) errs.push(t('val_schedule'));
     if (through === 2) return errs;
     if (!form.startCity.trim() || form.startCity.length > 100) errs.push(t('val_start_city'));
     let distancePending = false;
@@ -477,8 +581,13 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     if (errs.length) { setErrors(errs); return; }
     setErrors([]);
     setBusy(true);
+    const rawCount = String(form.sadhuCount ?? '').trim();
     const data = {
       ...form,
+      sadhuName: form.sadhuName.trim(),
+      sadhuCount: rawCount ? Number(rawCount) : null,
+      startSlot: form.startSlot,
+      schedule: form.schedule.trim(),
       routeSegments: route.map(({ to, km }, i) => ({
         to: String(to || '').trim(),
         km: Number(Number(String(km).trim()).toFixed(2)),
@@ -500,6 +609,17 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const startLabel = String(form.startCity || '').trim();
   const destination = [...route].reverse().find(r => String(r.to || '').trim())?.to.trim() || startLabel;
   const routeSummary = tp('route_summary', route.length, { start: startLabel || '—', dest: destination || '—', km: totalKm });
+  const reviewSadhuName = form.sadhuName.trim();
+  const reviewSadhuCount = parsedCount != null && parsedCount >= 1 && parsedCount <= 500 ? parsedCount : 0;
+  const reviewSadhuSummary = [
+    reviewSadhuName,
+    reviewSadhuCount ? tp('sadhu_count_value', reviewSadhuCount) : '',
+  ].filter(Boolean).join(' · ');
+  const reviewSlot = START_SLOT_MAP[form.startSlot] || null;
+  const reviewAssembly = [
+    reviewSlot ? t(reviewSlot.labelKey) : '',
+    form.schedule.trim(),
+  ].filter(Boolean).join(' · ');
 
   return (
     <Page key={step} title={t(initial ? 'edit_vihar' : 'add_vihar_title')} goBack={back}>
@@ -508,6 +628,69 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       </View>
       {step === 1 && (<Section step="1" title={t('step_vihar_details')}>
         <Field label={t('vihar_name_label')} maxLength={150} {...field('title')} />
+        <Field label={t('sadhu_name_label')} placeholder={t('sadhu_name_placeholder')} maxLength={150} {...field('sadhuName')} />
+        {approvedSaints.length > 0 && (
+          <View style={s.quickPickWrap}>
+            <Text style={s.quickPickHint}>{t('sadhu_quick_pick_hint')}</Text>
+            <View style={s.quickPickRow}>
+              {approvedSaints.map(st => {
+                const picked = form.sadhuName.trim() === String(st.name).trim();
+                return (
+                  <Pressable
+                    key={st.id || st.name}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: picked }}
+                    accessibilityLabel={st.name}
+                    onPress={() => {
+                      setForm(f => ({ ...f, sadhuName: st.name }));
+                      if (errors.length) setErrors([]);
+                    }}
+                    style={({ pressed }) => [s.quickChip, picked && s.quickChipActive, pressed && s.pressed]}
+                  >
+                    <Text style={[s.quickChipText, picked && s.quickChipTextActive]}>{st.name}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        )}
+        <View style={s.stepperWrap}>
+          <Text style={s.dateLabel}>{t('sadhu_count_label')}</Text>
+          <View style={s.stepperRow}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('decrease_sadhu_count')}
+              accessibilityState={{ disabled: decDisabled }}
+              disabled={decDisabled}
+              onPress={() => stepSadhuCount(-1)}
+              style={({ pressed }) => [s.stepperBtn, decDisabled && s.stepperBtnDisabled, pressed && !decDisabled && s.pressed]}
+            >
+              <Ionicons accessible={false} name="remove" size={24} color={decDisabled ? COLORS.muted : COLORS.primaryDeep} />
+            </Pressable>
+            <TextInput
+              value={form.sadhuCount}
+              onChangeText={onSadhuCountChange}
+              keyboardType="number-pad"
+              maxLength={3}
+              textAlign="center"
+              allowFontScaling
+              placeholder="1"
+              placeholderTextColor="#6b6b6b"
+              accessibilityLabel={t('sadhu_count_label')}
+              style={s.stepperInput}
+            />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('increase_sadhu_count')}
+              accessibilityState={{ disabled: incDisabled }}
+              disabled={incDisabled}
+              onPress={() => stepSadhuCount(1)}
+              style={({ pressed }) => [s.stepperBtn, incDisabled && s.stepperBtnDisabled, pressed && !incDisabled && s.pressed]}
+            >
+              <Ionicons accessible={false} name="add" size={24} color={incDisabled ? COLORS.muted : COLORS.primaryDeep} />
+            </Pressable>
+          </View>
+        </View>
         <Text style={s.title}>{t('organising_sangh_word')}</Text>
         {sanghs.map(sg => {
           const selected = sg.id === form.sanghId;
@@ -523,8 +706,8 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       </Section>)}
 
       {step === 2 && (<Section step="2" title={t('step_dates_assembly')}>
-        <DateField label={t('start_date_word')} value={form.startDate} onPress={() => setPickerFor('startDate')} />
-        <DateField label={t('end_date_word')} value={form.endDate} onPress={() => setPickerFor('endDate')} />
+        <DateField label={t('start_date_word')} value={form.startDate} onPress={() => { setSlotOpen(false); setPickerFor('startDate'); }} />
+        <DateField label={t('end_date_word')} value={form.endDate} onPress={() => { setSlotOpen(false); setPickerFor('endDate'); }} />
         {!!pickerFor && (
           <View style={s.pickerBox}>
             <Text style={s.pickerTitle}>{pickerFor === 'startDate' ? t('start_date_word') : t('end_date_word')}</Text>
@@ -541,7 +724,13 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
             )}
           </View>
         )}
-        <Field label={t('meeting_label')} multiline maxLength={1500} {...field('schedule')} />
+        <StartSlotDropdown
+          value={form.startSlot}
+          open={slotOpen}
+          setOpen={next => { if (next) setPickerFor(null); setSlotOpen(next); }}
+          onSelect={key => { setForm(f => ({ ...f, startSlot: key })); if (errors.length) setErrors([]); }}
+        />
+        <Field label={t('meeting_optional_label')} placeholder={t('meeting_optional_placeholder')} multiline maxLength={1500} {...field('schedule')} />
       </Section>)}
 
       {step === 3 && (<Section step="3" title={t('step_route_by_day')}>
@@ -665,13 +854,16 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       {step === 4 && (<Section step="4" title={t(initial ? 'save_changes' : 'step_review_publish')}>
         <ReviewRow icon="footsteps-outline" label={t('review_vihar_word')}
           value={form.title.trim() ? `${form.title.trim()} · ${routeSummary}` : t('not_named_yet')} />
+        {!!reviewSadhuSummary && (
+          <ReviewRow icon="person-outline" label={t('sadhu_name_word')} value={reviewSadhuSummary} />
+        )}
         <ReviewRow icon="people-outline" label={t('organising_sangh_word')} value={sangh?.name || t('not_chosen_yet')} />
         <ReviewRow icon="calendar-outline" label={t('dates_word')}
           value={validDate(form.startDate) && validDate(form.endDate)
             ? `${formatDate(form.startDate, language)} – ${formatDate(form.endDate, language)}`
             : t('add_valid_dates')} />
         <ReviewRow icon="time-outline" label={t('assembly_schedule_title')}
-          value={form.schedule.trim() || t('not_added_yet')} />
+          value={reviewAssembly || t('not_added_yet')} />
         {!initial && (
           <ReviewRow icon="person-add-outline" label={t('participants_word')}
             value={t('participants_review_body')} />
@@ -728,6 +920,27 @@ const s = StyleSheet.create({
   dateLabel: { fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: COLORS.ink, marginBottom: 8 },
   dateButton: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 16, paddingVertical: 14, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', borderRadius: 8 },
   dateButtonText: { flex: 1, minWidth: 0, fontFamily: FONTS.regular, fontSize: 18, lineHeight: 24, color: COLORS.ink },
+  quickPickWrap: { marginTop: -12, marginBottom: 16, gap: 8 },
+  quickPickHint: { fontFamily: FONTS.medium, fontSize: 15, lineHeight: 20, color: COLORS.muted },
+  quickPickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  quickChip: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border },
+  quickChipActive: { backgroundColor: COLORS.primaryDeep, borderColor: COLORS.primaryDeep },
+  quickChipText: { fontFamily: FONTS.medium, fontSize: 15, lineHeight: 20, color: COLORS.ink },
+  quickChipTextActive: { fontFamily: FONTS.bold, color: '#FFFFFF' },
+  stepperWrap: { marginBottom: 20 },
+  stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  stepperBtn: { minWidth: 56, minHeight: 56, borderRadius: 8, backgroundColor: COLORS.creamLight, borderWidth: 1.5, borderColor: '#c7c7c7', alignItems: 'center', justifyContent: 'center' },
+  stepperBtnDisabled: { backgroundColor: COLORS.cream, borderColor: COLORS.border, opacity: 0.6 },
+  stepperInput: { flex: 1, minHeight: 56, paddingHorizontal: 14, paddingVertical: 12, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', borderRadius: 8, fontFamily: FONTS.bold, fontSize: 20, lineHeight: 26, color: COLORS.ink },
+  dropdownWrap: { marginBottom: 20 },
+  dropdownTriggerOpen: { borderWidth: 2, borderColor: COLORS.primaryDeep },
+  dropdownPlaceholder: { color: COLORS.muted },
+  dropdownList: { marginTop: 6, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: COLORS.border, borderRadius: 8, overflow: 'hidden' },
+  dropdownItem: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 56, paddingHorizontal: 16, paddingVertical: 14, backgroundColor: COLORS.card },
+  dropdownItemSep: { borderTopWidth: 1, borderTopColor: COLORS.border },
+  dropdownItemActive: { backgroundColor: COLORS.cream },
+  dropdownItemText: { flex: 1, fontFamily: FONTS.medium, fontSize: 18, lineHeight: 24, color: COLORS.ink },
+  dropdownItemTextActive: { fontFamily: FONTS.bold, color: COLORS.primaryDeep },
   pickerBox: { backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 14, marginBottom: 16, gap: 10 },
   pickerTitle: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 23, color: COLORS.ink },
   dayBlock: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 14, gap: 8 },

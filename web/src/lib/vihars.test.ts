@@ -4,6 +4,8 @@ import {
   canManageParticipants,
   filterVihars,
   formatDates,
+  formatSadhuSummary,
+  formatStartSlot,
   participantCount,
   participantsFor,
   routeOf,
@@ -62,16 +64,83 @@ describe('routeOf', () => {
   });
 });
 
+describe('formatStartSlot', () => {
+  it('maps morning, afternoon, and evening case-insensitively with trimming', () => {
+    expect(formatStartSlot('morning')).toBe('Morning');
+    expect(formatStartSlot('  AFTERNOON ')).toBe('Afternoon');
+    expect(formatStartSlot('EvEnInG')).toBe('Evening');
+  });
+
+  it('returns null for missing, blank, or unknown values', () => {
+    expect(formatStartSlot()).toBeNull();
+    expect(formatStartSlot(null)).toBeNull();
+    expect(formatStartSlot('')).toBeNull();
+    expect(formatStartSlot('   ')).toBeNull();
+    expect(formatStartSlot('midnight')).toBeNull();
+  });
+});
+
+describe('formatSadhuSummary', () => {
+  it('formats singular and plural counts alongside the Sadhu / Sadhvi name', () => {
+    expect(
+      formatSadhuSummary({ sadhuName: 'Acharya Shri Mahashraman Ji', sadhuCount: 1 }),
+    ).toBe('Acharya Shri Mahashraman Ji · 1 Sadhu / Sadhvi');
+    expect(
+      formatSadhuSummary({ sadhuName: '  Acharya Shri Mahashraman Ji  ', sadhuCount: 5 }),
+    ).toBe('Acharya Shri Mahashraman Ji · 5 Sadhu / Sadhvis');
+  });
+
+  it('handles name-only, count-only, and empty values cleanly', () => {
+    expect(formatSadhuSummary({ sadhuName: 'Muni Shri Praman Sagar Ji', sadhuCount: null })).toBe(
+      'Muni Shri Praman Sagar Ji',
+    );
+    expect(formatSadhuSummary({ sadhuName: '', sadhuCount: 1 })).toBe('1 Sadhu / Sadhvi');
+    expect(formatSadhuSummary({ sadhuName: null, sadhuCount: 3 })).toBe('3 Sadhu / Sadhvis');
+    expect(formatSadhuSummary({ sadhuName: '', sadhuCount: null })).toBeNull();
+    expect(formatSadhuSummary({ sadhuName: '   ', sadhuCount: undefined })).toBeNull();
+    expect(formatSadhuSummary({ sadhuName: undefined, sadhuCount: 0 })).toBeNull();
+  });
+});
+
 describe('filterVihars', () => {
   const vihars = [
-    vihar({ id: 'v1', title: 'Shrirampur Yatra', destination: 'Kolhapur', status: 'active' }),
-    vihar({ id: 'v2', title: 'Pune Sangh Yatra', startCity: 'Pune', destination: 'Nashik', status: 'planned' }),
-    vihar({ id: 'v3', title: 'Old Yatra', destination: 'Mumbai', status: 'completed' }),
+    vihar({
+      id: 'v1',
+      title: 'Shrirampur Yatra',
+      destination: 'Kolhapur',
+      status: 'active',
+      sadhuName: 'Acharya Shri Mahashraman Ji',
+      startSlot: 'morning',
+    }),
+    vihar({
+      id: 'v2',
+      title: 'Pune Sangh Yatra',
+      startCity: 'Pune',
+      destination: 'Nashik',
+      status: 'planned',
+      sadhuName: 'Sadhvi Shri Kanakprabha Ji',
+      startSlot: 'afternoon',
+    }),
+    vihar({
+      id: 'v3',
+      title: 'Old Yatra',
+      destination: 'Mumbai',
+      status: 'completed',
+      sadhuName: '',
+      startSlot: 'evening',
+    }),
   ];
 
   it('matches the title or either route city, case-insensitively', () => {
     expect(filterVihars(vihars, { query: 'pune', status: 'all' }).map(item => item.id)).toEqual(['v2']);
     expect(filterVihars(vihars, { query: '  YATRA ', status: 'all' }).map(item => item.id)).toEqual(['v1', 'v2', 'v3']);
+  });
+
+  it('matches sadhuName and formatted startSlot, case-insensitively', () => {
+    expect(filterVihars(vihars, { query: 'mahashraman', status: 'all' }).map(item => item.id)).toEqual(['v1']);
+    expect(filterVihars(vihars, { query: '  KANAKPRABHA ', status: 'all' }).map(item => item.id)).toEqual(['v2']);
+    expect(filterVihars(vihars, { query: 'morning', status: 'all' }).map(item => item.id)).toEqual(['v1']);
+    expect(filterVihars(vihars, { query: 'EVENING', status: 'all' }).map(item => item.id)).toEqual(['v3']);
   });
 
   it('combines the search with the status filter', () => {

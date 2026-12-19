@@ -83,6 +83,28 @@ export function routeOf(vihar: Vihar): string {
   return vihar.distanceKm ? `${route} · ${vihar.distanceKm} km` : route;
 }
 
+const START_SLOT_LABELS: Record<string, string> = {
+  morning: 'Morning',
+  afternoon: 'Afternoon',
+  evening: 'Evening',
+};
+
+export function formatStartSlot(slot?: string | null): string | null {
+  const normalized = slot?.trim().toLowerCase();
+  if (!normalized) return null;
+  return START_SLOT_LABELS[normalized] ?? null;
+}
+
+export function formatSadhuSummary(vihar: Pick<Vihar, 'sadhuName' | 'sadhuCount'>): string | null {
+  const parts: string[] = [];
+  const name = vihar.sadhuName?.trim();
+  if (name) parts.push(name);
+  if (typeof vihar.sadhuCount === 'number' && Number.isFinite(vihar.sadhuCount) && vihar.sadhuCount > 0) {
+    parts.push(vihar.sadhuCount === 1 ? '1 Sadhu / Sadhvi' : `${vihar.sadhuCount} Sadhu / Sadhvis`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 export function filterVihars(
   vihars: Vihar[],
   { query, status }: { query: string; status: StatusFilter },
@@ -91,7 +113,7 @@ export function filterVihars(
   return vihars.filter(vihar => {
     if (status !== 'all' && statusOf(vihar) !== status) return false;
     if (!needle) return true;
-    return [vihar.title, vihar.startCity, vihar.destination]
+    return [vihar.title, vihar.startCity, vihar.destination, vihar.sadhuName, formatStartSlot(vihar.startSlot)]
       .some(value => value?.toLowerCase().includes(needle));
   });
 }

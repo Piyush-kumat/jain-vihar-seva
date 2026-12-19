@@ -25,6 +25,10 @@ export const viharSchema = z.object({
   sanghId: z.string().optional(),
   createdBy: z.string().nullish(),
   photoVersion: z.string().nullish(),
+  sadhuName: z.string().nullish(),
+  sadhuCount: z.number().int().nullish(),
+  startSlot: z.string().nullish(),
+  schedule: z.string().nullish(),
 });
 export type Vihar = z.infer<typeof viharSchema>;
 

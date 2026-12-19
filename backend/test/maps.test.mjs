@@ -13,6 +13,7 @@ const ALL_MIGRATIONS = [
   '0004_better_auth',
   '0005_vihar_photo',
   '0006_geo_cache',
+  '0007_vihar_sadhu_slot',
 ];
 
 function createHarness(t, { includeGeoCache = true } = {}) {

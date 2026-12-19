@@ -1,3 +1,4 @@
+const START_SLOTS = ['morning', 'afternoon', 'evening'];
 const day = () => new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
 function check(condition, message, status = 400) {
   if (!condition) throw Object.assign(new Error(message), { status });
@@ -15,7 +16,37 @@ function viharData(data, sanghs, editing = false) {
   check(endDate >= startDate && (editing || endDate >= day()), 'The end date must be today or later and on or after the start date.');
   check(sanghs.some(s => s.id === sanghId && s.status === 'approved'), 'Choose a Sangh.');
   const title = field(data.title, 'the Vihar name', 150);
-  const schedule = field(data.schedule, 'the meeting time and location', 1500);
+  let sadhuName = '';
+  if (data.sadhuName !== undefined && data.sadhuName !== null) {
+    check(typeof data.sadhuName === 'string' && data.sadhuName.length <= 150, 'Check the Sadhu / Sadhvi name.');
+    sadhuName = data.sadhuName.trim();
+  }
+  let sadhuCount = null;
+  if (data.sadhuCount !== undefined && data.sadhuCount !== null && data.sadhuCount !== '') {
+    const validCount = typeof data.sadhuCount === 'number' ||
+      (typeof data.sadhuCount === 'string' && /^\s*\d+\s*$/.test(data.sadhuCount));
+    const parsedCount = validCount ? Number(data.sadhuCount) : NaN;
+    check(Number.isInteger(parsedCount) && parsedCount >= 1 && parsedCount <= 500, 'Enter the number of Sadhu / Sadhvi Ji (1–500).');
+    sadhuCount = parsedCount;
+  }
+  let startSlot = '';
+  if (data.startSlot !== undefined && data.startSlot !== null && data.startSlot !== '') {
+    check(typeof data.startSlot === 'string', 'Choose Morning, Afternoon or Evening for Vihar start time.');
+    const slot = data.startSlot.trim().toLowerCase();
+    check(START_SLOTS.includes(slot), 'Choose Morning, Afternoon or Evening for Vihar start time.');
+    startSlot = slot;
+  }
+  let schedule;
+  if (startSlot) {
+    if (data.schedule === undefined || data.schedule === null) {
+      schedule = '';
+    } else {
+      check(typeof data.schedule === 'string' && data.schedule.length <= 1500, 'Check the meeting time and location.');
+      schedule = data.schedule.trim();
+    }
+  } else {
+    schedule = field(data.schedule, 'the meeting time and location', 1500);
+  }
   const routeNote = data.routeNote?.trim() ? field(data.routeNote, 'the route notes', 1500) : '';
   const startCity = field(data.startCity, 'the starting city');
   check(Array.isArray(data.routeSegments) && data.routeSegments.length > 0 && data.routeSegments.length <= 100, 'Add a route.');
@@ -38,8 +69,8 @@ function viharData(data, sanghs, editing = false) {
     return { day: index + 1, from, to, km, ...(pins && { pins }) };
   });
   check(routeSegments.length <= 1 + (Date.parse(endDate) - Date.parse(startDate)) / 86400000, 'The route has more days than the date range.');
-  return { title, startDate, endDate, sanghId, schedule, routeNote, startCity, destination,
+  return { title, startDate, endDate, sanghId, sadhuName, sadhuCount, startSlot, schedule, routeNote, startCity, destination,
     distanceKm: Number(distanceKm.toFixed(2)), routeSegments };
 }
 
-export { day, check, field, viharData };
+export { START_SLOTS, day, check, field, viharData };

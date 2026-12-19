@@ -7,6 +7,8 @@ import {
   canManageParticipants,
   filterVihars,
   formatDates,
+  formatSadhuSummary,
+  formatStartSlot,
   participantCount,
   participantsFor,
   routeOf,
@@ -377,75 +379,102 @@ export default function Console({ session }: { session: Session }) {
                 <thead>
                   <tr className="border-b border-line/60 bg-cream-light/40 text-[9.5px] uppercase tracking-[0.14em] text-faint">
                     <th scope="col" className="px-4 py-2.5 font-bold sm:px-5">Vihar</th>
-                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[152px]">Dates</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[168px] lg:w-[264px]">Dates</th>
                     <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[104px]">Status</th>
                     <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[88px]">Sevaks</th>
                     <th scope="col" className="w-[68px] px-3 py-2.5 text-right font-bold sm:w-[128px] sm:px-5">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line/50">
-                  {visible.map(vihar => (
-                    <tr key={vihar.id} className="align-middle transition-colors hover:bg-cream-light/50">
-                      <td className="px-4 py-3 sm:px-5">
-                        <p className="truncate font-semibold text-ink">{vihar.title}</p>
-                        <p className="mt-0.5 truncate text-[11px] text-faint">{routeOf(vihar)}</p>
-                        <p className="mt-1.5 truncate text-[10.5px] font-medium text-faint sm:hidden">
-                          {formatDates(vihar)} · {participantCount(vihar, registrations)}{' '}
-                          {participantCount(vihar, registrations) === 1 ? 'sevak' : 'sevaks'}
-                        </p>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:hidden">
+                  {visible.map(vihar => {
+                    const sadhuSummary = formatSadhuSummary(vihar);
+                    const startSlot = formatStartSlot(vihar.startSlot);
+                    const sevaks = participantCount(vihar, registrations);
+                    return (
+                      <tr key={vihar.id} className="align-middle transition-colors hover:bg-cream-light/50">
+                        <td className="px-4 py-3 sm:px-5">
+                          <p className="truncate font-semibold text-ink">{vihar.title}</p>
+                          <p className="mt-0.5 truncate text-[11px] text-faint">{routeOf(vihar)}</p>
+                          {sadhuSummary && (
+                            <p
+                              className="mt-0.5 break-words text-[11px] font-medium text-muted sm:truncate"
+                              title={sadhuSummary}
+                            >
+                              {sadhuSummary}
+                            </p>
+                          )}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10.5px] font-medium text-faint sm:hidden">
+                            <span className="min-w-0 truncate">{formatDates(vihar)}</span>
+                            {startSlot && (
+                              <span className="inline-flex shrink-0 items-center rounded-full border border-brand/20 bg-cream-deep/75 px-2 py-0.5 text-[10px] font-semibold leading-tight text-brand-deep">
+                                {startSlot}
+                              </span>
+                            )}
+                            <span className="whitespace-nowrap">
+                              · {sevaks} {sevaks === 1 ? 'sevak' : 'sevaks'}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:hidden">
+                            <StatusPill status={statusOf(vihar)} />
+                            <button
+                              type="button"
+                              aria-label={`Manage sevaks for ${vihar.title}`}
+                              onClick={() => openRosterDialog(vihar.id)}
+                              className="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-cream-light px-3 py-1 text-[11px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep sm:min-h-8"
+                            >
+                              <UsersIcon className="size-3.5" />
+                              <span>Sevaks</span>
+                            </button>
+                          </div>
+                        </td>
+                        <td className="hidden px-3 py-3 text-[12px] text-muted sm:table-cell">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="whitespace-nowrap">{formatDates(vihar)}</span>
+                            {startSlot && (
+                              <span className="inline-flex shrink-0 items-center rounded-full border border-brand/20 bg-cream-deep/75 px-2 py-0.5 text-[10px] font-semibold leading-tight text-brand-deep">
+                                {startSlot}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="hidden px-3 py-3 sm:table-cell">
                           <StatusPill status={statusOf(vihar)} />
+                        </td>
+                        <td className="hidden px-3 py-3 text-right sm:table-cell">
                           <button
                             type="button"
                             aria-label={`Manage sevaks for ${vihar.title}`}
+                            title={`Manage sevaks for ${vihar.title}`}
                             onClick={() => openRosterDialog(vihar.id)}
-                            className="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-cream-light px-3 py-1 text-[11px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep sm:min-h-8"
+                            className="inline-flex min-h-11 items-center justify-end gap-1.5 rounded-lg border border-transparent px-2 py-1 font-semibold tabular-nums text-ink transition hover:border-line hover:bg-cream-light hover:text-brand-deep sm:min-h-8"
                           >
-                            <UsersIcon className="size-3.5" />
-                            <span>Sevaks</span>
+                            <UsersIcon className="size-3.5 text-faint" />
+                            <span>{sevaks}</span>
                           </button>
-                        </div>
-                      </td>
-                      <td className="hidden whitespace-nowrap px-3 py-3 text-[12px] text-muted sm:table-cell">
-                        {formatDates(vihar)}
-                      </td>
-                      <td className="hidden px-3 py-3 sm:table-cell">
-                        <StatusPill status={statusOf(vihar)} />
-                      </td>
-                      <td className="hidden px-3 py-3 text-right sm:table-cell">
-                        <button
-                          type="button"
-                          aria-label={`Manage sevaks for ${vihar.title}`}
-                          title={`Manage sevaks for ${vihar.title}`}
-                          onClick={() => openRosterDialog(vihar.id)}
-                          className="inline-flex min-h-11 items-center justify-end gap-1.5 rounded-lg border border-transparent px-2 py-1 font-semibold tabular-nums text-ink transition hover:border-line hover:bg-cream-light hover:text-brand-deep sm:min-h-8"
-                        >
-                          <UsersIcon className="size-3.5 text-faint" />
-                          <span>{participantCount(vihar, registrations)}</span>
-                        </button>
-                      </td>
-                      <td className="px-3 py-3 text-right sm:px-5">
-                        <button
-                          type="button"
-                          disabled={!isSuperAdmin}
-                          title={isSuperAdmin ? `Delete ${vihar.title}` : 'Only a Super Admin can delete Vihars.'}
-                          aria-label={isSuperAdmin ? `Delete ${vihar.title}` : 'Locked: only a Super Admin can delete Vihars.'}
-                          onClick={() => {
-                            remove.reset();
-                            setPendingDelete(vihar);
-                          }}
-                          className={
-                            isSuperAdmin
-                              ? 'inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] font-semibold text-red transition hover:border-red/25 hover:bg-red-bg sm:min-h-8 sm:min-w-0'
-                              : 'inline-flex min-h-11 min-w-11 cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-line/70 px-2.5 py-1.5 text-[11.5px] font-semibold text-faint/60 sm:min-h-8 sm:min-w-0'
-                          }
-                        >
-                          {isSuperAdmin ? <TrashIcon className="size-3.5" /> : <LockIcon className="size-3.5" />}
-                          <span className="hidden sm:inline">{isSuperAdmin ? 'Delete' : 'Locked'}</span>
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                        </td>
+                        <td className="px-3 py-3 text-right sm:px-5">
+                          <button
+                            type="button"
+                            disabled={!isSuperAdmin}
+                            title={isSuperAdmin ? `Delete ${vihar.title}` : 'Only a Super Admin can delete Vihars.'}
+                            aria-label={isSuperAdmin ? `Delete ${vihar.title}` : 'Locked: only a Super Admin can delete Vihars.'}
+                            onClick={() => {
+                              remove.reset();
+                              setPendingDelete(vihar);
+                            }}
+                            className={
+                              isSuperAdmin
+                                ? 'inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] font-semibold text-red transition hover:border-red/25 hover:bg-red-bg sm:min-h-8 sm:min-w-0'
+                                : 'inline-flex min-h-11 min-w-11 cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-line/70 px-2.5 py-1.5 text-[11.5px] font-semibold text-faint/60 sm:min-h-8 sm:min-w-0'
+                            }
+                          >
+                            {isSuperAdmin ? <TrashIcon className="size-3.5" /> : <LockIcon className="size-3.5" />}
+                            <span className="hidden sm:inline">{isSuperAdmin ? 'Delete' : 'Locked'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
 

@@ -545,3 +545,117 @@ test('Signed-in users can edit their profile details, mobile number and password
   assert.equal(persistedMe.state, 'Gujarat');
   assert.equal(persistedMe.mobile, '8000000403');
 });
+
+test('Vihar Sadhu / Sadhvi details and start session slot validate, edit and survive a restart', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vrhub-sadhu-slot-'));
+  let server;
+  async function start() {
+    server = createApi(dir);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  }
+  const stop = () => new Promise(resolve => server.close(resolve));
+  await start();
+  t.after(async () => {
+    if (server?.listening) await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  async function call(path, token, data, status = 200) {
+    const response = await fetch('http://127.0.0.1:' + server.address().port + '/' + path, {
+      method: data ? 'POST' : 'GET',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, path + ' ' + (result.error || ''));
+    return result;
+  }
+
+  const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
+  const admin = await call('login', null, { mobile, pin });
+  const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const base = {
+    title: 'Sadhu Vihar',
+    startCity: 'Pune',
+    startDate: today,
+    endDate: '2099-12-31',
+    sanghId: 'SANGH001',
+    routeSegments: [{ to: 'Derasar', km: 3.5 }],
+  };
+
+  // Creating with sadhuName, sadhuCount, startSlot: 'morning' and empty schedule succeeds.
+  const created = await call('vihars', admin.token, {
+    ...base,
+    sadhuName: '  Acharya Shri  ',
+    sadhuCount: 5,
+    startSlot: 'morning',
+    schedule: '',
+  });
+  const createdVihar = created.state.vihars.find(v => v.id === created.id);
+  assert.equal(createdVihar.sadhuName, 'Acharya Shri');
+  assert.equal(createdVihar.sadhuCount, 5);
+  assert.equal(createdVihar.startSlot, 'morning');
+  assert.equal(createdVihar.schedule, '');
+
+  // Legacy creation with schedule and without the new fields still works.
+  const legacy = await call('vihars', admin.token, {
+    ...base,
+    title: 'Legacy Schedule Vihar',
+    schedule: '6:00 AM at Temple Gate',
+  });
+  const legacyVihar = legacy.state.vihars.find(v => v.id === legacy.id);
+  assert.equal(legacyVihar.sadhuName, '');
+  assert.equal(legacyVihar.sadhuCount, null);
+  assert.equal(legacyVihar.startSlot, '');
+  assert.equal(legacyVihar.schedule, '6:00 AM at Temple Gate');
+
+  // Validation rejects invalid counts, slots, overly long names, and missing both startSlot and schedule.
+  for (const badCount of [0, -2, 2.5, 501, true, 'abc']) {
+    await call('vihars', admin.token, { ...base, title: 'Invalid Count', startSlot: 'morning', sadhuCount: badCount }, 400);
+  }
+  await call('vihars', admin.token, { ...base, title: 'Invalid Slot', startSlot: 'midnight', schedule: '6 am' }, 400);
+  await call('vihars', admin.token, { ...base, title: 'Long Name', startSlot: 'morning', sadhuName: 'a'.repeat(151) }, 400);
+  await call('vihars', admin.token, { ...base, title: 'Missing Both', startSlot: '', schedule: '' }, 400);
+  await call('vihars', admin.token, { ...base, title: 'Omitted Both' }, 400);
+
+  // Edit updates sadhuName, sadhuCount, and startSlot to evening and afternoon cleanly.
+  const editedEvening = await call('vihars/edit', admin.token, {
+    ...base,
+    viharId: created.id,
+    sadhuName: 'Sadhvi Shri Ratnaprabha Ji',
+    sadhuCount: '9',
+    startSlot: 'evening',
+    schedule: '',
+  });
+  const eveningVihar = editedEvening.state.vihars.find(v => v.id === created.id);
+  assert.equal(eveningVihar.sadhuName, 'Sadhvi Shri Ratnaprabha Ji');
+  assert.equal(eveningVihar.sadhuCount, 9);
+  assert.equal(eveningVihar.startSlot, 'evening');
+
+  const editedAfternoon = await call('vihars/edit', admin.token, {
+    ...base,
+    viharId: created.id,
+    sadhuName: 'Sadhvi Shri Ratnaprabha Ji',
+    sadhuCount: 11,
+    startSlot: 'afternoon',
+    schedule: '2:30 PM near Hall',
+  });
+  const afternoonVihar = editedAfternoon.state.vihars.find(v => v.id === created.id);
+  assert.equal(afternoonVihar.sadhuName, 'Sadhvi Shri Ratnaprabha Ji');
+  assert.equal(afternoonVihar.sadhuCount, 11);
+  assert.equal(afternoonVihar.startSlot, 'afternoon');
+  assert.equal(afternoonVihar.schedule, '2:30 PM near Hall');
+
+  // Verify sadhuName, sadhuCount, startSlot survive a server restart.
+  await stop();
+  await start();
+  const afterRestart = await call('state', admin.token);
+  const persisted = afterRestart.state.vihars.find(v => v.id === created.id);
+  assert.equal(persisted.sadhuName, 'Sadhvi Shri Ratnaprabha Ji');
+  assert.equal(persisted.sadhuCount, 11);
+  assert.equal(persisted.startSlot, 'afternoon');
+  assert.equal(persisted.schedule, '2:30 PM near Hall');
+  const persistedLegacy = afterRestart.state.vihars.find(v => v.id === legacy.id);
+  assert.equal(persistedLegacy.sadhuName, '');
+  assert.equal(persistedLegacy.sadhuCount, null);
+  assert.equal(persistedLegacy.startSlot, '');
+});

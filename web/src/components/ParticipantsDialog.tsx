@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEv
 import { api, ApiError } from '../api/client';
 import type { User, Vihar } from '../api/schemas';
 import { preparePhotoDataUrl } from '../lib/image';
-import { formatDates, routeOf, statusOf, type Participant } from '../lib/vihars';
+import { formatDates, formatSadhuSummary, formatStartSlot, routeOf, statusOf, type Participant } from '../lib/vihars';
 import StatusPill from './StatusPill';
 import {
   CloseIcon,
@@ -98,6 +98,8 @@ export default function ParticipantsDialog({
   const isCompleted = status === 'completed';
   const anyBusy = busy || photoBusy || preparingPhoto;
   const hasPhoto = Boolean(vihar.photoVersion);
+  const sadhuSummary = formatSadhuSummary(vihar);
+  const startSlot = formatStartSlot(vihar.startSlot);
 
   useEffect(() => {
     activeViharIdRef.current = vihar.id;
@@ -320,6 +322,10 @@ export default function ParticipantsDialog({
             </button>
           </div>
 
+          {sadhuSummary && (
+            <p className="mt-1.5 break-words text-xs font-medium text-muted">{sadhuSummary}</p>
+          )}
+
           <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted">
             <StatusPill status={status} />
             <span className="inline-flex items-center gap-1 rounded-full border border-line/70 bg-cream-light px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-ink">
@@ -327,6 +333,11 @@ export default function ParticipantsDialog({
               {totalCount} {totalCount === 1 ? 'sevak' : 'sevaks'}
             </span>
             <span className="text-[11.5px] text-faint">{formatDates(vihar)}</span>
+            {startSlot && (
+              <span className="inline-flex items-center rounded-full border border-brand/20 bg-cream-deep/75 px-2.5 py-0.5 text-[10.5px] font-semibold leading-tight text-brand-deep">
+                {startSlot}
+              </span>
+            )}
           </div>
 
           <div
