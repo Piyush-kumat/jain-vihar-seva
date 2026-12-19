@@ -1,6 +1,6 @@
 import Text from '../components/AppText';
-import { PlaceField, RoutePreview } from '../components/WalkingMap';
-import React, { useCallback, useEffect, useState } from 'react';
+import { GoogleMapsButton, PlaceField, RoutePreview } from '../components/WalkingMap';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { BackHandler, Platform, Pressable, StyleSheet, View } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { Ionicons } from '@expo/vector-icons';
@@ -91,7 +91,7 @@ export function MemberScreen({ userId, goBack, navigate }) {
         return v && (
           <Pressable key={r.id} accessibilityRole="button"
             accessibilityLabel={`${v.title}. ${t('registered_on', { date: formatDate(r.createdAt, language) })}. ${dates.length ? t('checked_in_on', { dates: dates.join(', ') }) : t('not_checked_in_words')}`}
-            onPress={() => navigate('viharDetail', { viharId: v.id })}
+            onPress={() => navigate('manage', { viharId: v.id })}
             style={({ pressed }) => [s.card, s.row, pressed && s.pressed]}>
             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
               <Text style={s.title}>{v.title}</Text>
@@ -137,44 +137,267 @@ function DateField({ label, value, onPress }) {
   );
 }
 
+let nextRowId = 1;
+const makeRow = (fields = {}) => ({
+  id: nextRowId++,
+  to: '',
+  km: '',
+  point: null,
+  origin: undefined,
+  failed: false,
+  manual: false,
+  editingKm: false,
+  estimated: false,
+  preserveKm: false,
+  autoKm: '',
+  autoEstimated: false,
+  calcVersion: 0,
+  ...fields,
+});
+
+const validPoint = p => Array.isArray(p) && p.length === 2 &&
+  p.every(Number.isFinite) && Math.abs(p[0]) <= 90 && Math.abs(p[1]) <= 180;
+
+const normalizePoint = p => (validPoint(p)
+  ? [Number(p[0].toFixed(6)), Number(p[1].toFixed(6))]
+  : null);
+
+const samePoint = (a, b) => {
+  if (!validPoint(a) && !validPoint(b)) return true;
+  if (!validPoint(a) || !validPoint(b)) return false;
+  return a[0].toFixed(6) === b[0].toFixed(6) && a[1].toFixed(6) === b[1].toFixed(6);
+};
+
+const samePins = (a, b) => {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return samePoint(a[0], b[0]) && samePoint(a[1], b[1]);
+};
+
+const originFor = (rows, startPt, index) => {
+  if (index === 0) return validPoint(startPt) ? startPt : null;
+  const explicit = rows[index]?.origin;
+  if (validPoint(explicit)) return explicit;
+  const prev = rows[index - 1]?.point;
+  return validPoint(prev) ? prev : null;
+};
+
+const pinsForRow = (rows, startPt, index) => {
+  const origin = originFor(rows, startPt, index);
+  const dest = rows[index]?.point;
+  return origin && validPoint(dest) ? [origin, dest] : undefined;
+};
+
+function reconcileRow(row, oldPins, newPins, extra = {}) {
+  if (samePins(oldPins, newPins)) {
+    // Same valid pin pair re-selected: keep existing km so we never deadlock
+    // on "Calculating distance…". If a previous attempt failed without km, retry.
+    if (newPins && row.failed && !(Number(row.km) > 0)) {
+      return { ...row, ...extra, failed: false, calcVersion: (row.calcVersion || 0) + 1 };
+    }
+    return { ...row, ...extra };
+  }
+  return {
+    ...row,
+    ...extra,
+    km: '',
+    manual: false,
+    editingKm: false,
+    preserveKm: false,
+    failed: false,
+    estimated: false,
+    autoKm: '',
+    autoEstimated: false,
+  };
+}
+
 export function PublishScreen({ active, goBack, onPublished, initial }) {
   const { state, createVihar, editVihar, t, tp, language } = useApp();
+  const sanghs = state?.sanghs || [];
   const [form, setForm] = useState(initial ? {
     title: initial.title, startCity: initial.startCity, startDate: initial.startDate, endDate: initial.endDate,
     sanghId: initial.sanghId, schedule: initial.schedule || '', routeNote: initial.routeNote || '',
   } : {
     title: '', startCity: '', startDate: todayISO(), endDate: todayISO(),
-    sanghId: state.sanghs[0]?.id, schedule: '', routeNote: '',
+    sanghId: sanghs[0]?.id, schedule: '', routeNote: '',
   });
   const [route, setRoute] = useState(() => initial?.routeSegments?.length
-    ? initial.routeSegments.map(r => ({ to: r.to, km: String(r.km), point: r.pins?.[1], origin: r.pins?.[0] }))
-    : [{ to: '', km: '' }]);
+    ? initial.routeSegments.map(r => makeRow({
+      to: r.to || '',
+      km: r.km != null ? String(r.km) : '',
+      point: normalizePoint(r.pins?.[1]),
+      origin: normalizePoint(r.pins?.[0]) ?? undefined,
+      preserveKm: true,
+    }))
+    : [makeRow()]);
   const [errors, setErrors] = useState([]);
   const [busy, setBusy] = useState(false);
   const [pickerFor, setPickerFor] = useState(null); // 'startDate' | 'endDate' | null
 
   const [step, setStep] = useState(1);
-  const [startPoint, setStartPoint] = useState(initial?.routeSegments?.[0]?.pins?.[0] || null);
-  const pinsFor = i => {
-    const origin = i ? route[i].origin || route[i - 1].point : startPoint;
-    return origin && route[i].point ? [origin, route[i].point] : undefined;
-  };
-  const changePlace = (index, text, point) => {
-    if (index === -1) {
-      setStartPoint(point);
-      setForm(f => ({ ...f, startCity: text }));
+  const [startPoint, setStartPoint] = useState(() => normalizePoint(initial?.routeSegments?.[0]?.pins?.[0]));
+  const startPointRef = useRef(startPoint);
+  startPointRef.current = startPoint;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  useEffect(() => {
+    if (!form.sanghId && sanghs.length > 0) {
+      setForm(f => (f.sanghId ? f : { ...f, sanghId: sanghs[0].id }));
     }
+  }, [form.sanghId, sanghs]);
+
+  const pinsFor = i => pinsForRow(route, startPoint, i);
+
+  const changePlace = (index, text, point, meta) => {
     setErrors([]);
-    // A changed place invalidates the old distance; the map recalculates it.
-    setRoute(rows => rows.map((row, i) => i === index ? { ...row, to: text, point, km: '', failed: false, manual: false }
-      : i === index + 1 ? { ...row, origin: undefined, km: '', failed: false, manual: false } : row));
+    if (meta?.textOnly) {
+      if (index === -1) setForm(f => ({ ...f, startCity: text }));
+      else setRoute(rows => rows.map((row, i) => (i === index ? { ...row, to: text } : row)));
+      return;
+    }
+    const nextPoint = normalizePoint(point);
+    if (index === -1) {
+      const prevStart = startPointRef.current;
+      startPointRef.current = nextPoint;
+      setStartPoint(nextPoint);
+      setForm(f => ({ ...f, startCity: text }));
+      setRoute(rows => rows.map((row, i) => {
+        if (i !== 0) return row;
+        const oldPins = pinsForRow(rows, prevStart, 0);
+        const newPins = nextPoint && validPoint(row.point) ? [nextPoint, row.point] : undefined;
+        return reconcileRow(row, oldPins, newPins, { origin: undefined });
+      }));
+      return;
+    }
+    setRoute(rows => {
+      const startPt = startPointRef.current;
+      return rows.map((row, i) => {
+        if (i === index) {
+          const oldPins = pinsForRow(rows, startPt, index);
+          const origin = originFor(rows, startPt, index);
+          const newPins = origin && nextPoint ? [origin, nextPoint] : undefined;
+          return reconcileRow(row, oldPins, newPins, { to: text, point: nextPoint });
+        }
+        if (i === index + 1) {
+          const oldPins = pinsForRow(rows, startPt, index + 1);
+          const newPins = nextPoint && validPoint(row.point) ? [nextPoint, row.point] : undefined;
+          return reconcileRow(row, oldPins, newPins, { origin: undefined });
+        }
+        return row;
+      });
+    });
   };
-  // Distance is read from the walking route, never typed, unless the map
-  // cannot answer and the admin falls back to a manual value for that day.
-  const autofillKm = (index, km) => setRoute(rows => rows.map((r2, j) =>
-    j === index && !r2.manual ? { ...r2, km, failed: false } : r2));
-  const markCalcFailed = index => setRoute(rows => rows.map((r2, j) =>
-    j === index ? { ...r2, failed: true, km: r2.manual ? r2.km : '' } : r2));
+
+  // Distance is auto-filled from the walking route unless the admin manually
+  // overrides it or we are preserving an existing saved distance during Edit.
+  const autofillKm = (rowId, km, meta) => {
+    const num = Number(km);
+    if (!Number.isFinite(num) || num <= 0) return;
+    const clamped = Math.max(0.01, Math.min(10000, num));
+    const formatted = clamped === num && typeof km === 'string' && km.trim()
+      ? km.trim()
+      : clamped.toFixed(2);
+    const isEstimated = !!meta?.estimated;
+    setRoute(rows => {
+      const idx = rows.findIndex(r => r.id === rowId);
+      if (idx < 0 || !pinsForRow(rows, startPointRef.current, idx)) return rows;
+      return rows.map(row => {
+        if (row.id !== rowId) return row;
+        const next = { ...row, autoKm: formatted, autoEstimated: isEstimated, failed: false };
+        if (!row.manual && !row.preserveKm && !row.editingKm) {
+          next.km = formatted;
+          next.estimated = isEstimated;
+        }
+        return next;
+      });
+    });
+  };
+
+  const markCalcFailed = rowId => {
+    setRoute(rows => {
+      const idx = rows.findIndex(r => r.id === rowId);
+      if (idx < 0 || !pinsForRow(rows, startPointRef.current, idx)) return rows;
+      return rows.map(row => (row.id === rowId ? {
+        ...row,
+        failed: true,
+        autoKm: '',
+        autoEstimated: false,
+        km: (row.manual || row.preserveKm) ? row.km : '',
+      } : row));
+    });
+  };
+
+  const startEditKm = rowId => {
+    setErrors([]);
+    setRoute(rows => rows.map(row => (row.id === rowId ? { ...row, editingKm: true } : row)));
+  };
+
+  const editKmValue = (rowId, text) => {
+    setErrors([]);
+    setRoute(rows => rows.map(row => (row.id === rowId
+      ? { ...row, km: text, manual: true, estimated: false, preserveKm: false }
+      : row)));
+  };
+
+  const recalcDay = rowId => {
+    setErrors([]);
+    setRoute(rows => rows.map(row => {
+      if (row.id !== rowId) return row;
+      if (row.autoKm && !row.failed && !row.autoEstimated) {
+        return {
+          ...row,
+          km: row.autoKm,
+          estimated: false,
+          manual: false,
+          editingKm: false,
+          preserveKm: false,
+          failed: false,
+        };
+      }
+      return {
+        ...row,
+        km: '',
+        estimated: false,
+        manual: false,
+        editingKm: false,
+        preserveKm: false,
+        failed: false,
+        autoKm: '',
+        autoEstimated: false,
+        calcVersion: (row.calcVersion || 0) + 1,
+      };
+    }));
+  };
+
+  const addDay = () => {
+    if (route.length >= 100) return;
+    setErrors([]);
+    setRoute(rows => (rows.length >= 100 ? rows : [...rows, makeRow()]));
+  };
+
+  const removeDay = index => {
+    setErrors([]);
+    setRoute(rows => {
+      const next = rows.filter((_, j) => j !== index);
+      // Only the single newly bridged segment (j === index) changed its previous stop.
+      return next.map((row, j) => (j === index ? {
+        ...row,
+        origin: undefined,
+        km: '',
+        manual: false,
+        editingKm: false,
+        preserveKm: false,
+        failed: false,
+        estimated: false,
+        autoKm: '',
+        autoEstimated: false,
+        calcVersion: (row.calcVersion || 0) + 1,
+      } : row));
+    });
+  };
   const changeStep = useCallback(value => {
     setErrors([]);
     setPickerFor(null);
@@ -216,28 +439,35 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
 
   function validate(through = 4) {
     const errs = [];
-    if (!form.title.trim()) errs.push(t('val_vihar_name'));
-    if (!state.sanghs.some(sg => sg.id === form.sanghId)) errs.push(t('val_sangh'));
+    if (!form.title.trim() || form.title.length > 150) errs.push(t('val_vihar_name'));
+    if (!sanghs.some(sg => sg.id === form.sanghId)) errs.push(t('val_sangh'));
     if (through === 1) return errs;
     const datesOk = validDate(form.startDate) && validDate(form.endDate);
     if (!datesOk) errs.push(t('val_dates'));
     else if (form.endDate < form.startDate) errs.push(t('val_end_before_start'));
     else if (!initial && form.endDate < todayISO()) errs.push(t('val_end_past'));
-    if (!form.schedule.trim()) errs.push(t('val_schedule'));
+    if (!form.schedule.trim() || form.schedule.length > 1500) errs.push(t('val_schedule'));
     if (through === 2) return errs;
-    if (!form.startCity.trim()) errs.push(t('val_start_city'));
+    if (!form.startCity.trim() || form.startCity.length > 100) errs.push(t('val_start_city'));
+    let distancePending = false;
     route.forEach((r, i) => {
-      if (!String(r.to || '').trim()) errs.push(t('val_destination_day', { n: i + 1 }));
-      const km = Number(r.km);
-      // With both places pinned the map owns the distance: an empty value here
-      // means it is still calculating or could not be read, not "type it".
-      if (pinsFor(i) && !r.failed && !(Number.isFinite(km) && km > 0)) errs.push(t('val_distance_pending'));
-      else if (!Number.isFinite(km) || km <= 0) errs.push(t('val_km_day', { n: i + 1 }));
+      const dest = String(r.to || '');
+      if (!dest.trim() || dest.length > 100) errs.push(t('val_destination_day', { n: i + 1 }));
+      const rawKm = String(r.km ?? '').trim();
+      const numKm = rawKm ? Number(rawKm) : NaN;
+      const kmValid = Number.isFinite(numKm) && numKm >= 0.01 && numKm <= 10000;
+      const pins = pinsFor(i);
+      if (pins && !rawKm && !r.failed && !r.editingKm && !r.manual) {
+        distancePending = true;
+      } else if (!kmValid) {
+        errs.push(t('val_km_day', { n: i + 1 }));
+      }
     });
-    if (datesOk && form.endDate >= form.startDate) {
-      const days = (Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000 + 1;
-      if (route.length > days) errs.push(t('val_route_days'));
-    }
+    if (distancePending) errs.push(t('val_distance_pending'));
+    const maxDays = datesOk && form.endDate >= form.startDate
+      ? Math.min(100, Math.round((Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000) + 1)
+      : 100;
+    if (route.length > maxDays) errs.push(t('val_route_days'));
     return errs;
   }
 
@@ -247,17 +477,29 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     if (errs.length) { setErrors(errs); return; }
     setErrors([]);
     setBusy(true);
-    const data = { ...form, routeSegments: route.map(({ to, km }, i) => ({ to, km, pins: pinsFor(i) })) };
+    const data = {
+      ...form,
+      routeSegments: route.map(({ to, km }, i) => ({
+        to: String(to || '').trim(),
+        km: Number(Number(String(km).trim()).toFixed(2)),
+        pins: pinsFor(i),
+      })),
+    };
     const result = initial ? await editVihar({ ...data, viharId: initial.id }) : await createVihar(data);
+    if (!mountedRef.current) return;
     setBusy(false);
     if (result.ok) onPublished(result.id);
     else setErrors([result.error || t('val_publish_failed')]);
   }
 
-  const sangh = state.sanghs.find(sg => sg.id === form.sanghId);
-  const totalKm = Number(route.reduce((sum, r) => sum + (Number(r.km) || 0), 0).toFixed(2));
-  const destination = [...route].reverse().find(r => String(r.to || '').trim())?.to.trim() || form.startCity;
-  const routeSummary = tp('route_summary', route.length, { start: form.startCity || '—', dest: destination || '—', km: totalKm });
+  const sangh = sanghs.find(sg => sg.id === form.sanghId);
+  const totalKm = Number(route.reduce((sum, r) => {
+    const n = Number(r.km);
+    return sum + (Number.isFinite(n) && n > 0 ? n : 0);
+  }, 0).toFixed(2));
+  const startLabel = String(form.startCity || '').trim();
+  const destination = [...route].reverse().find(r => String(r.to || '').trim())?.to.trim() || startLabel;
+  const routeSummary = tp('route_summary', route.length, { start: startLabel || '—', dest: destination || '—', km: totalKm });
 
   return (
     <Page key={step} title={t(initial ? 'edit_vihar' : 'add_vihar_title')} goBack={back}>
@@ -265,16 +507,16 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         {[1,2,3,4].map(n => <View key={n} style={{ flex: 1, height: 4, backgroundColor: n <= step ? COLORS.primaryDeep : COLORS.border }} />)}
       </View>
       {step === 1 && (<Section step="1" title={t('step_vihar_details')}>
-        <Field label={t('vihar_name_label')} {...field('title')} />
+        <Field label={t('vihar_name_label')} maxLength={150} {...field('title')} />
         <Text style={s.title}>{t('organising_sangh_word')}</Text>
-        {state.sanghs.map(sangh => {
-          const selected = sangh.id === form.sanghId;
+        {sanghs.map(sg => {
+          const selected = sg.id === form.sanghId;
           return (
-            <Pressable key={sangh.id} accessibilityRole="radio" accessibilityState={{ checked: selected }}
-              accessibilityLabel={sangh.name}
-              style={s.radio} onPress={() => { setForm(f => ({ ...f, sanghId: sangh.id })); if (errors.length) setErrors([]); }}>
+            <Pressable key={sg.id} accessibilityRole="radio" accessibilityState={{ checked: selected }}
+              accessibilityLabel={sg.name}
+              style={s.radio} onPress={() => { setForm(f => ({ ...f, sanghId: sg.id })); if (errors.length) setErrors([]); }}>
               <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={26} color={COLORS.primaryDeep} />
-              <Text style={[s.body, { flex: 1 }]}>{sangh.name}</Text>
+              <Text style={[s.body, { flex: 1 }]}>{sg.name}</Text>
             </Pressable>
           );
         })}
@@ -299,45 +541,125 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
             )}
           </View>
         )}
-        <Field label={t('meeting_label')} multiline {...field('schedule')} />
+        <Field label={t('meeting_label')} multiline maxLength={1500} {...field('schedule')} />
       </Section>)}
 
       {step === 3 && (<Section step="3" title={t('step_route_by_day')}>
-        <Text style={{ fontSize: 16, color: COLORS.muted }}>{t('place_hint')} {t('map_privacy')}</Text>
-        <PlaceField label={t('starting_city_word')} value={form.startCity} onChange={(text, point) => changePlace(-1, text, point)} />
-        {route.map((r, i) => (
-          <View key={i} style={s.dayBlock}>
-            <Text style={s.title}>
-              {t('day_heading', { n: i + 1, from: i === 0 ? (form.startCity || t('starting_city_word')) : (String(route[i - 1].to || '').trim() || t('previous_stop_word')), to: String(r.to || '').trim() || t('destination_word') })}
-            </Text>
-            <PlaceField label={t('destination_label')} value={r.to} onChange={(text, point) => changePlace(i, text, point)} />
-            <RoutePreview pins={pinsFor(i)} onDistance={km => autofillKm(i, km)} onFail={() => markCalcFailed(i)} />
-            {pinsFor(i) && !r.failed ? (
-              <View style={s.kmRow}>
-                <Ionicons accessible={false} name="footsteps-outline" size={24} color={COLORS.primaryDeep} />
-                <Text style={s.kmText}>
-                  {Number(r.km) > 0 ? t('distance_calculated') + ' · ' + r.km + ' km' : t('distance_waiting')}
-                </Text>
-              </View>
-            ) : (
-              <>
-                <Text style={s.kmHint}>{r.failed ? t('distance_manual_hint') : t('distance_map_needed')}</Text>
-                <Field label={t('distance_km_label')} keyboardType="decimal-pad" value={r.km}
-                  onChangeText={text => setRoute(rows => rows.map((row, j) => j === i
-                    ? { ...row, km: text, manual: true } : row))} />
-              </>
-            )}
-            {route.length > 1 && (
-              <SecondaryButton title={t('remove_day_btn', { n: i + 1 })} danger small
-                onPress={() => setRoute(rows => rows.filter((_, j) => j !== i).map((row, j) => j >= i
-                  ? { ...row, origin: undefined, km: '', failed: false, manual: false } : row))} />
-            )}
-          </View>
-        ))}
-        <SecondaryButton title={t('add_day_btn')} icon="add-outline"
-          onPress={() => setRoute([...route, { to: '', km: '', failed: false, manual: false }])} />
+        <Text style={s.meta}>{t('place_hint')} · {t('map_privacy')}</Text>
+        <PlaceField
+          label={t('starting_city_word')}
+          value={form.startCity}
+          point={startPoint}
+          onChange={(text, point, meta) => changePlace(-1, text, point, meta)}
+        />
+        {route.map((r, i) => {
+          const pins = pinsFor(i);
+          const fromText = i === 0 ? startLabel : String(route[i - 1].to || '').trim();
+          const toText = String(r.to || '').trim();
+          const fromLabel = fromText || t(i === 0 ? 'starting_city_word' : 'previous_stop_word');
+          const toLabel = toText || t('destination_word');
+          const hasKm = Number(r.km) > 0;
+          const showManualInput = !pins || r.failed || r.editingKm || r.manual;
+          return (
+            <View key={r.id} style={s.dayBlock}>
+              <Text style={s.title}>
+                {t('day_heading', { n: i + 1, from: fromLabel, to: toLabel })}
+              </Text>
+              <PlaceField
+                label={t('destination_label')}
+                value={r.to}
+                point={r.point}
+                biasPoint={i === 0 ? startPoint : route[i - 1].point}
+                onChange={(text, point, meta) => changePlace(i, text, point, meta)}
+              />
+              <RoutePreview
+                key={r.calcVersion || 0}
+                pins={pins}
+                from={fromText}
+                to={toText}
+                dayNumber={i + 1}
+                showDirections={false}
+                showDistanceCaption={false}
+                onDistance={(km, meta) => autofillKm(r.id, km, meta)}
+                onFail={() => markCalcFailed(r.id)}
+              />
+              {!showManualInput ? (
+                <View style={s.kmBox}>
+                  <View style={s.kmHeader}>
+                    <Ionicons accessible={false} name="footsteps-outline" size={24} color={COLORS.primaryDeep} />
+                    {hasKm ? (
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                        <Text style={s.kmValue}>{r.km} km</Text>
+                        <Text style={s.kmNote}>
+                          {r.estimated ? t('distance_estimated_note') : t('distance_auto_note')}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Text style={s.kmText}>{t('distance_waiting')}</Text>
+                    )}
+                  </View>
+                  <View style={s.kmActions}>
+                    <Pressable accessibilityRole="button" accessibilityLabel={t('edit_distance')}
+                      onPress={() => startEditKm(r.id)}
+                      style={({ pressed }) => [s.kmActionBtn, pressed && s.pressed]}>
+                      <Ionicons accessible={false} name="create-outline" size={18} color={COLORS.primaryDeep} />
+                      <Text style={s.kmActionText}>{t('edit_distance')}</Text>
+                    </Pressable>
+                    {hasKm && (r.preserveKm || r.estimated) && (
+                      <Pressable accessibilityRole="button" accessibilityLabel={t('recalc_distance')}
+                        onPress={() => recalcDay(r.id)}
+                        style={({ pressed }) => [s.kmActionBtn, pressed && s.pressed]}>
+                        <Ionicons accessible={false} name="refresh-outline" size={18} color={COLORS.primaryDeep} />
+                        <Text style={s.kmActionText}>{t('recalc_distance')}</Text>
+                      </Pressable>
+                    )}
+                  </View>
+                </View>
+              ) : (
+                <>
+                  {(!pins || r.failed) && (
+                    <Text style={s.kmHint}>{r.failed ? t('distance_manual_hint') : t('distance_map_needed')}</Text>
+                  )}
+                  <Field
+                    label={t('distance_km_label')}
+                    keyboardType="decimal-pad"
+                    value={r.km}
+                    onChangeText={text => editKmValue(r.id, text)}
+                  />
+                  {!!pins && (
+                    <View style={s.kmActions}>
+                      <Pressable accessibilityRole="button" accessibilityLabel={t('recalc_distance')}
+                        onPress={() => recalcDay(r.id)}
+                        style={({ pressed }) => [s.kmActionBtn, pressed && s.pressed]}>
+                        <Ionicons accessible={false} name="refresh-outline" size={18} color={COLORS.primaryDeep} />
+                        <Text style={s.kmActionText}>{t('recalc_distance')}</Text>
+                      </Pressable>
+                    </View>
+                  )}
+                </>
+              )}
+              {(pins || (fromText && toText)) && (
+                <GoogleMapsButton
+                  pins={pins}
+                  from={fromText}
+                  to={toText}
+                  dayNumber={i + 1}
+                  label={t('verify_in_google_maps')}
+                  compact
+                />
+              )}
+              {route.length > 1 && (
+                <SecondaryButton title={t('remove_day_btn', { n: i + 1 })} danger small
+                  onPress={() => removeDay(i)} />
+              )}
+            </View>
+          );
+        })}
+        {route.length < 100 && (
+          <SecondaryButton title={t('add_day_btn')} icon="add-outline" onPress={addDay} />
+        )}
         {totalKm > 0 && <Text style={s.totalRow}>{t('distance_total', { km: totalKm })}</Text>}
-        <Field label={t('route_notes_label')} multiline {...field('routeNote')} />
+        <Field label={t('route_notes_label')} multiline maxLength={1500} {...field('routeNote')} />
       </Section>)}
 
       {step === 4 && (<Section step="4" title={t(initial ? 'save_changes' : 'step_review_publish')}>
@@ -350,8 +672,10 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
             : t('add_valid_dates')} />
         <ReviewRow icon="time-outline" label={t('assembly_schedule_title')}
           value={form.schedule.trim() || t('not_added_yet')} />
-        <ReviewRow icon="person-add-outline" label={t('participants_word')}
-          value={t('participants_review_body')} />
+        {!initial && (
+          <ReviewRow icon="person-add-outline" label={t('participants_word')}
+            value={t('participants_review_body')} />
+        )}
       </Section>)}
         {!!errors.length && (
           <View style={s.errorBox}>
@@ -406,10 +730,16 @@ const s = StyleSheet.create({
   dateButtonText: { flex: 1, minWidth: 0, fontFamily: FONTS.regular, fontSize: 18, lineHeight: 24, color: COLORS.ink },
   pickerBox: { backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 14, marginBottom: 16, gap: 10 },
   pickerTitle: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 23, color: COLORS.ink },
-  dayBlock: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 14, gap: 2 },
-  kmRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingHorizontal: 14, borderRadius: 8, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border },
+  dayBlock: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 14, gap: 8 },
+  kmBox: { padding: 14, borderRadius: 8, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, gap: 10 },
+  kmHeader: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  kmValue: { fontFamily: FONTS.display, fontSize: 22, lineHeight: 28, color: COLORS.ink },
+  kmNote: { fontFamily: FONTS.regular, fontSize: 15, lineHeight: 20, color: COLORS.muted },
   kmText: { flex: 1, fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: COLORS.ink },
-  kmHint: { fontFamily: FONTS.regular, fontSize: 16, lineHeight: 22, color: COLORS.muted, marginTop: 8 },
+  kmActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  kmActionBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, maxWidth: '100%' },
+  kmActionText: { fontFamily: FONTS.bold, fontSize: 15, lineHeight: 20, color: COLORS.primaryDeep, flexShrink: 1 },
+  kmHint: { fontFamily: FONTS.regular, fontSize: 16, lineHeight: 22, color: COLORS.muted, marginTop: 4 },
   totalRow: { fontFamily: FONTS.display, fontSize: 22, lineHeight: 28, color: COLORS.primaryDeep, marginTop: 6 },
   reviewRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   reviewIcon: { marginTop: 2 },

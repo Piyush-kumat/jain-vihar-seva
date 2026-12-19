@@ -11,15 +11,23 @@
     ],
     "android": {
       "versionCode": 4,
-      "package": "com.piyushkumat.jainviharseva"
+      "package": "com.piyushkumat.jainviharseva",
+      "softwareKeyboardLayoutMode": "resize"
     },
     "ios": {
       "buildNumber": "4",
       "supportsTablet": true,
-      "bundleIdentifier": "com.piyushkumat.jainviharseva"
+      "bundleIdentifier": "com.piyushkumat.jainviharseva",
+      "infoPlist": {
+        "LSApplicationQueriesSchemes": [
+          "comgooglemaps",
+          "maps"
+        ]
+      }
     },
     "scheme": "jainviharseva",
     "plugins": [
+      "./plugins/withMapsQueries",
       "expo-secure-store",
       "expo-font",
       "@react-native-community/datetimepicker",

@@ -1,4 +1,4 @@
-import { RoutePreview } from '../components/WalkingMap';
+import { GoogleMapsButton, RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import { ProfileScreen } from './AdminProfileScreens';
 import React, { useEffect, useState } from 'react';
@@ -384,6 +384,7 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         <ManageRow icon="calendar-outline" label={t('dates_word')} value={t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) })} />
         <ManageRow icon="people-outline" label={t('organising_sangh_word')} value={sanghById(v.sanghId)?.name || v.sanghId} />
         <ManageRow icon="time-outline" label={t('assembly_schedule_title')} value={v.schedule || t('schedule_tba')} />
+        <GoogleMapsButton vihar={v} />
         <SecondaryButton icon="create-outline" title={t('edit_vihar')} onPress={() => navigate('edit', { vihar: v })} />
       </View>
 
@@ -470,14 +471,25 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         <Text style={s.heading} accessibilityRole="header">{t('route_by_day_title')}</Text>
         {(v.routeSegments || []).length === 0 ? (
           <Text style={s.body}>{t('route_tba_body')}</Text>
-        ) : (v.routeSegments || []).map((r, i) => (
-          <View key={i} style={s.segment}>
-            <View style={s.dayDot}><Text style={s.dayText}>{r.day}</Text></View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={s.rowTitle}>{t('route_from_to', { from: r.from, to: r.to })}</Text>
-              <Text style={s.meta}>{t('day_km', { day: r.day, km: r.km })}</Text>
-                <RoutePreview pins={r.pins} from={r.from} to={r.to} />
+        ) : (v.routeSegments || []).map((r, idx) => (
+          <View key={r.day ?? idx} style={[s.segmentBlock, idx > 0 && s.segmentDivider]}>
+            <View style={s.segment}>
+              <View style={s.dayDot}><Text style={s.dayText}>{r.day}</Text></View>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={s.rowTitle}>{t('route_from_to', { from: r.from, to: r.to })}</Text>
+                <Text style={s.meta}>{t('day_km', { day: r.day, km: r.km })}</Text>
+              </View>
             </View>
+            <RoutePreview
+              pins={r.pins}
+              from={r.from}
+              to={r.to}
+              dayNumber={r.day}
+              showDirections={true}
+              showDistanceCaption={false}
+              collapsible={(v.routeSegments || []).length > 2}
+              defaultExpanded={idx === 0}
+            />
           </View>
         ))}
         {!!v.routeNote && <Text style={s.meta}>{v.routeNote}</Text>}
@@ -574,7 +586,7 @@ export function AdminShell() {
   const renderStack = () => {
     const p = current.params || {};
     switch (current.name) {
-      case 'edit': return <PublishScreen active initial={p.vihar} goBack={goBack} onPublished={goBack} />;
+      case 'edit': return <PublishScreen key={p.vihar?.id} active initial={p.vihar} goBack={goBack} onPublished={goBack} />;
       case 'manage': return <AdminViharManageScreen viharId={p.viharId} navigate={navigate} goBack={goBack} />;
       case 'member': return <MemberScreen userId={p.userId} goBack={goBack} navigate={navigate} />;
       case 'attendance': return <AttendanceScreen goBack={goBack} navigate={navigate} />;
@@ -628,6 +640,8 @@ const s = StyleSheet.create({
   rosterItem: { gap: 8 },
   rosterItemSep: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 12, marginTop: 4 },
   rosterRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 60, paddingVertical: 6 },
+  segmentBlock: { gap: 8 },
+  segmentDivider: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 12 },
   segment: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   dayDot: { minWidth: 44, minHeight: 44, borderRadius: 999, backgroundColor: COLORS.primaryDeep, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
   dayText: { color: '#FFFFFF', fontFamily: FONTS.bold, fontSize: 17 },

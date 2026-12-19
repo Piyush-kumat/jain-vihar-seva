@@ -9,12 +9,15 @@
 // The database file defaults to /tmp/vihar-hub-dev.db so a dev run never
 // touches the pilot or production data. Delete the file to start over.
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import worker from './src/index.mjs';
 
-const MIGRATIONS = ['0001_initial', '0002_vihar_hub', '0003_profile', '0004_better_auth', '0005_vihar_photo'];
+const MIGRATIONS = readdirSync(new URL('./migrations/', import.meta.url))
+  .filter(file => file.endsWith('.sql'))
+  .sort()
+  .map(file => file.slice(0, -4));
 const file = process.env.VRHUB_DEV_DB || '/tmp/vihar-hub-dev.db';
 const fresh = !existsSync(file);
 const db = new DatabaseSync(file);
@@ -47,6 +50,8 @@ const DB = {
 };
 
 const BETTER_AUTH_SECRET = process.env.BETTER_AUTH_SECRET || 'dev-only-secret-'.padEnd(48, 'x');
+const MAPS_STUB_URL = process.env.MAPS_STUB_URL;
+const GOOGLE_MAPS_API_KEY = process.env.GOOGLE_MAPS_API_KEY;
 const port = Number(process.env.PORT || 8099);
 
 createServer(async (req, res) => {
@@ -59,7 +64,12 @@ createServer(async (req, res) => {
       headers: req.headers,
       body: req.method === 'GET' || req.method === 'HEAD' ? undefined : body,
     });
-    const response = await worker.fetch(request, { DB, BETTER_AUTH_SECRET });
+    const response = await worker.fetch(request, {
+      DB,
+      BETTER_AUTH_SECRET,
+      MAPS_STUB_URL,
+      GOOGLE_MAPS_API_KEY,
+    });
     const headers = Object.fromEntries(response.headers);
     res.writeHead(response.status, headers);
     res.end(Buffer.from(await response.arrayBuffer()));

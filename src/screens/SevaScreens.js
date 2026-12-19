@@ -14,6 +14,7 @@ import {
   SecondaryButton,
 } from '../components/ui';
 import { Page } from '../components/Accessible';
+import { GoogleMapsButton } from '../components/WalkingMap';
 
 // Mistral editorial palette (DESIGN.md): ink on cream/white panels,
 // primaryDeep orange for icons and actions (see ViharScreens note).
@@ -148,6 +149,10 @@ export function AttendanceScreen({ goBack, fromTab, navigate }) {
                 style={styles.secondaryAction}
               />
             )}
+
+            <View style={styles.cardActions}>
+              <GoogleMapsButton vihar={v} compact />
+            </View>
           </View>
         );
       })}
@@ -549,6 +554,12 @@ const styles = StyleSheet.create({
   secondaryAction: {
     borderRadius: 8,
     borderColor: COLORS.primaryDeep,
+  },
+  cardActions: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
   },
   formActions: {
     flexDirection: 'row',

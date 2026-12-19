@@ -1,4 +1,4 @@
-import { RoutePreview } from '../components/WalkingMap';
+import { GoogleMapsButton, RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import React, { useState } from 'react';
 import { Alert, View, StyleSheet, Pressable } from 'react-native';
@@ -102,6 +102,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
   const admin = canAdmin(currentUser.role);
   const isOrganiser = !!v.createdBy && v.createdBy === currentUser.id;
   const ended = v.status === 'completed';
+  const segments = Array.isArray(v.routeSegments) ? v.routeSegments : [];
   async function act(action) {
     setFeedback({ busy: true, ok: true });
     const res = await action(v.id);
@@ -133,6 +134,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
           value={t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) })}
         />
         <InfoRow icon="people-outline" label={t('sangh_word')} value={sanghById(v.sanghId)?.name || v.sanghId} />
+        <GoogleMapsButton vihar={v} label={t('open_full_route_maps')} style={styles.mapsAction} />
       </View>
 
       <SectionCard icon="time-outline" title={t('assembly_schedule_title')}>
@@ -205,19 +207,42 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
       </SectionCard>
 
       <SectionCard icon="footsteps-outline" title={t('route_by_day_title')}>
-        {(v.routeSegments || []).length === 0 ? (
-          <Text style={styles.body}>{t('route_tba_body')}</Text>
+        {segments.length === 0 ? (
+          <View style={styles.emptyRoute}>
+            <Text style={styles.body}>{t('route_tba_body')}</Text>
+            {(!!v.startCity || !!v.destination) && (
+              <GoogleMapsButton from={v.startCity} to={v.destination} style={styles.emptyRouteMapsBtn} />
+            )}
+          </View>
         ) : (
-          (v.routeSegments || []).map((r, i) => (
-            <View key={i} style={styles.segment}>
-              <View style={styles.dayDot}>
-                <Text style={styles.dayText}>{r.day}</Text>
+          segments.map((r, idx) => (
+            <View
+              key={idx}
+              style={[
+                styles.segment,
+                idx > 0 && styles.segmentDivider,
+                !v.routeNote && idx === segments.length - 1 && styles.segmentLast,
+              ]}
+            >
+              <View style={styles.segmentHead}>
+                <View style={styles.dayDot}>
+                  <Text style={styles.dayText}>{r.day}</Text>
+                </View>
+                <View style={styles.segmentText}>
+                  <Text style={styles.segRoute}>{t('route_from_to', { from: r.from, to: r.to })}</Text>
+                  <Text style={styles.secondary}>{t('day_km', { day: r.day, km: r.km })}</Text>
+                </View>
               </View>
-              <View style={styles.segmentText}>
-                <Text style={styles.segRoute}>{t('route_from_to', { from: r.from, to: r.to })}</Text>
-                <Text style={styles.secondary}>{t('day_km', { day: r.day, km: r.km })}</Text>
-                <RoutePreview pins={r.pins} from={r.from} to={r.to} />
-              </View>
+              <RoutePreview
+                pins={r.pins}
+                from={r.from}
+                to={r.to}
+                dayNumber={r.day}
+                showDirections={true}
+                showDistanceCaption={false}
+                collapsible={segments.length > 2}
+                defaultExpanded={idx === 0}
+              />
             </View>
           ))
         )}
@@ -344,13 +369,34 @@ const styles = StyleSheet.create({
   withdrawButton: {
     marginTop: 10,
   },
+  mapsAction: {
+    marginTop: 16,
+  },
+  emptyRoute: {
+    gap: 8,
+    marginBottom: 8,
+  },
+  emptyRouteMapsBtn: {
+    marginTop: 4,
+  },
   feedback: { fontFamily: FONTS.medium, fontSize: 18, color: '#931F13', backgroundColor: COLORS.redBg, padding: 14, borderRadius: 12, marginBottom: 12 },
   feedbackOk: { fontFamily: FONTS.medium, fontSize: 17, lineHeight: 24, color: COLORS.green, backgroundColor: COLORS.greenBg, padding: 12, borderRadius: 10, marginBottom: 12 },
   segment: {
+    marginBottom: 16,
+    gap: 10,
+  },
+  segmentDivider: {
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+  },
+  segmentLast: {
+    marginBottom: 0,
+  },
+  segmentHead: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     flexWrap: 'wrap',
-    marginBottom: 14,
   },
   dayDot: {
     minWidth: 44,
