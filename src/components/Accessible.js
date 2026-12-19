@@ -1,10 +1,11 @@
 import Text from './AppText';
 import React from 'react';
-import { View, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
+import { KeyboardAvoidingView, Platform, View, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, formatDate, todayISO } from '../theme';
 import { useApp } from '../store/AppContext';
+import { GoogleMapsButton } from './WalkingMap';
 
 const INK = COLORS.ink;
 const PRIMARY_DEEP = COLORS.primaryDeep;
@@ -36,10 +37,12 @@ export function Page({ title, right, goBack, children }) {
           {right}
         </View>
       </SafeAreaView>
-      <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
-        contentContainerStyle={[s.content, { paddingHorizontal: narrow ? 14 : wide ? 28 : 18, gap: wide ? 22 : 18 }]}>
-        {children}
-      </ScrollView>
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
+          contentContainerStyle={[s.content, { paddingHorizontal: narrow ? 14 : wide ? 28 : 18, gap: wide ? 22 : 18 }]}>
+          {children}
+        </ScrollView>
+      </KeyboardAvoidingView>
     </View>
   );
 }
@@ -72,40 +75,47 @@ export function RouteCard({ vihar, onPress, featured }) {
   const joined = isRegistered(vihar.id, currentUser.id);
   const checked = state.attendance.some(a => a.viharId === vihar.id && a.userId === currentUser.id && a.date === today);
   const action = ended || checked || (joined && !active) ? t('action_view_details') : joined ? t('action_view_checkin') : t('action_view_register');
+  const cardA11yLabel = [
+    status, t('a11y_from', { city: vihar.startCity }), formatDate(vihar.startDate, language),
+    t('a11y_to', { city: vihar.destination }), formatDate(vihar.endDate, language), t('a11y_km', { km: vihar.distanceKm }),
+    featured && vihar.schedule, joined && (checked ? t('checked_in_today') : t('registered_word')),
+  ].filter(Boolean).join('. ');
   return (
-    <Pressable accessibilityRole="button" onPress={onPress}
-      accessibilityLabel={[
-        status, t('a11y_from', { city: vihar.startCity }), formatDate(vihar.startDate, language),
-        t('a11y_to', { city: vihar.destination }), formatDate(vihar.endDate, language), t('a11y_km', { km: vihar.distanceKm }),
-        featured && vihar.schedule, joined && (checked ? t('checked_in_today') : t('registered_word')), action,
-      ].filter(Boolean).join('. ')}
-      style={({ pressed }) => [s.card, pressed && s.pressed]}>
-      <View style={s.row}>
-        <Text style={[
-          s.status,
-          active ? { color: GREEN } : ended ? { color: MUTED } : { color: PRIMARY_DEEP },
-        ]}>{status}</Text>
-        <View style={s.inline}>
-          <Ionicons accessible={false} name="footsteps-outline" size={21} color={PRIMARY_DEEP} />
-          <Text style={s.distance}>{vihar.distanceKm} km</Text>
+    <View style={[s.card, featured && s.featuredCard]}>
+      <Pressable accessibilityRole="button" onPress={onPress}
+        accessibilityLabel={cardA11yLabel}
+        style={({ pressed }) => [s.cardBody, pressed && s.pressed]}>
+        <View style={s.row}>
+          <Text style={[
+            s.status,
+            active ? { color: GREEN } : ended ? { color: MUTED } : { color: PRIMARY_DEEP },
+          ]}>{status}</Text>
+          <View style={s.inline}>
+            <Ionicons accessible={false} name="footsteps-outline" size={21} color={PRIMARY_DEEP} />
+            <Text style={s.distance}>{vihar.distanceKm} km</Text>
+          </View>
         </View>
-      </View>
-      <View>
-        <Stop label={t('from_word')} city={vihar.startCity} date={vihar.startDate} first />
-        <Stop label={t('to_word')} city={vihar.destination} date={vihar.endDate} />
-      </View>
-      {featured && !!vihar.schedule && (
-        <View style={s.schedule}>
-          <Ionicons accessible={false} name="time-outline" size={24} color={PRIMARY_DEEP} />
-          <Text style={s.body}>{vihar.schedule}</Text>
+        <View>
+          <Stop label={t('from_word')} city={vihar.startCity} date={vihar.startDate} first />
+          <Stop label={t('to_word')} city={vihar.destination} date={vihar.endDate} />
         </View>
-      )}
-      {joined && <Text style={s.confirmed}>{checked ? t('checked_in_today') : t('registered_word')}</Text>}
-      <View style={[s.action, featured && s.primary]}>
-        <Text style={[s.actionLabel, featured && { color: COLORS.white }]}>{action}</Text>
-        <Ionicons accessible={false} name="chevron-forward" size={22} color={featured ? COLORS.white : PRIMARY_DEEP} />
+        {featured && !!vihar.schedule && (
+          <View style={s.schedule}>
+            <Ionicons accessible={false} name="time-outline" size={24} color={PRIMARY_DEEP} />
+            <Text style={s.body}>{vihar.schedule}</Text>
+          </View>
+        )}
+        {joined && <Text style={s.confirmed}>{checked ? t('checked_in_today') : t('registered_word')}</Text>}
+      </Pressable>
+      <View style={s.cardFooter}>
+        <Pressable accessibilityRole="button" accessibilityLabel={action} onPress={onPress}
+          style={({ pressed }) => [s.action, featured && s.primary, pressed && s.pressed]}>
+          <Text style={[s.actionLabel, featured && { color: COLORS.white }]}>{action}</Text>
+          <Ionicons accessible={false} name="chevron-forward" size={22} color={featured ? COLORS.white : PRIMARY_DEEP} />
+        </Pressable>
+        <GoogleMapsButton vihar={vihar} compact style={s.mapsBtn} />
       </View>
-    </Pressable>
+    </View>
   );
 }
 
@@ -138,6 +148,19 @@ const s = StyleSheet.create({
     padding: 18,
     gap: 16,
   },
+  featuredCard: {
+    borderColor: PRIMARY_DEEP,
+    borderWidth: 1.5,
+  },
+  cardBody: {
+    gap: 16,
+  },
+  cardFooter: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
+  },
   pressed: { opacity: 0.74 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: 7 },
@@ -155,9 +178,12 @@ const s = StyleSheet.create({
   body: { fontFamily: FONTS.regular, flex: 1, fontSize: 18, lineHeight: 26, color: INK },
   confirmed: { fontFamily: FONTS.bold, fontSize: 18, color: GREEN },
   action: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 140,
     minHeight: 56,
     paddingVertical: 12,
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     borderRadius: 8,
     backgroundColor: COLORS.cream,
     borderWidth: 1,
@@ -166,6 +192,11 @@ const s = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     gap: 6,
+  },
+  mapsBtn: {
+    alignSelf: 'center',
+    flexShrink: 1,
+    maxWidth: '100%',
   },
   primary: { backgroundColor: PRIMARY_DEEP, borderColor: PRIMARY_DEEP },
   actionLabel: {

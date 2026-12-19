@@ -396,11 +396,12 @@ const styles = StyleSheet.create({
 
     fontSize: 18,
     lineHeight: 24,
+    flexShrink: 1,
     textAlign: 'center',
   },
   primaryBtnTextSmall: { fontSize: 17 },
   primaryBtnTextDisabled: { color: MUTED },
-  btnContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10 },
+  btnContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, maxWidth: '100%' },
   secondaryBtn: {
     backgroundColor: CARD,
     borderWidth: 1.5,
@@ -421,6 +422,7 @@ const styles = StyleSheet.create({
 
     fontSize: 17,
     lineHeight: 23,
+    flexShrink: 1,
     textAlign: 'center',
   },
   secondaryBtnTextSmall: { fontSize: 16 },

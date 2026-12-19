@@ -301,6 +301,11 @@ export function AppProvider({ children }) {
     if (token) await request('/logout', token, {}); // best-effort; never resurrects the local session
   }, [clearSession]);
 
+  const authHeaders = useCallback(
+    () => (session.current ? { Authorization: 'Bearer ' + session.current } : {}),
+    [],
+  );
+
   const { state, currentUserId } = snapshot || {};
   const userById = id => state?.users?.find(u => u.id === id);
   const currentUser = userById(currentUserId);
@@ -315,6 +320,8 @@ export function AppProvider({ children }) {
     logout,
     editVihar: data => submit('/vihars/edit', data),
     deleteVihar: viharId => submit('/vihars/delete', { viharId }),
+    apiBase: API,
+    authHeaders,
     // Group photos are read through the API with the session token, never from
     // a public URL. `version` busts the image cache when an admin replaces it.
     photoSource: (viharId, version) => ({

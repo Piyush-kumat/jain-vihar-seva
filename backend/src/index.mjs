@@ -1,4 +1,5 @@
 import { authenticate, createAuth } from './auth.mjs';
+import { handleMaps } from './maps.mjs';
 import { check, day, field, viharData } from './rules.mjs';
 
 const json = (data, status=200, headers={}) => Response.json(data, {
@@ -52,7 +53,12 @@ async function snapshot(db, sql, actor) {
   return { currentUserId:actor.id, state:{users,vihars,registrations,attendance,announcements,sanghs,saints,rankings} };
 }
 
-async function handle(request, db, secret) {
+async function handle(request, envOrDb, maybeSecret) {
+  const env = maybeSecret !== undefined
+    ? { DB: envOrDb, BETTER_AUTH_SECRET: maybeSecret }
+    : (envOrDb && typeof envOrDb === 'object' && 'DB' in envOrDb ? envOrDb : { DB: envOrDb, BETTER_AUTH_SECRET: maybeSecret });
+  const db = env.DB;
+  const secret = env.BETTER_AUTH_SECRET;
   const sql = (query,...args) => args.length ? db.prepare(query).bind(...args) : db.prepare(query);
   const path = new URL(request.url).pathname;
   if (path === '/health' && request.method === 'GET') {
@@ -61,8 +67,11 @@ async function handle(request, db, secret) {
   }
   const photo = path === '/photo';
   const read = path === '/state' || photo;
-  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/vihars/photo','/vihars/photo/remove','/photo','/register','/attendance','/attendance/admin','/saints'].includes(path), 'Not found.',404);
-  check(request.method === (read ? 'GET' : 'POST'),'Method not allowed.',405);
+  const mapRead = path === '/maps/search' || path === '/maps/reverse';
+  const mapWrite = path === '/maps/resolve-url' || path === '/maps/route';
+  const isMap = mapRead || mapWrite;
+  check(['/login','/signup','/state','/logout','/vihars','/vihars/edit','/vihars/delete','/vihars/photo','/vihars/photo/remove','/photo','/register','/attendance','/attendance/admin','/saints','/maps/search','/maps/reverse','/maps/resolve-url','/maps/route'].includes(path), 'Not found.',404);
+  check(request.method === (read || mapRead ? 'GET' : 'POST'),'Method not allowed.',405);
   const raw = await request.text();
   // A group photo arrives as a base64 data URL, so that one route gets more room.
   check(raw.length <= (path === '/vihars/photo' ? 1500000 : 64000),'Request too large.',413);
@@ -78,6 +87,7 @@ async function handle(request, db, secret) {
   const actor = await sql(`SELECT u.id,u.role,r.version FROM users u
     CROSS JOIN app_revision r WHERE u.id=? AND u.status='approved'`, userId).first();
   check(actor,'Please sign in again.',401);
+  if (isMap) return await handleMaps({ request, path, body, db, sql, env, actor, json });
   const tag = '"' + actor.id + '-' + actor.version + '-' + day() + '"';
   if (read && request.headers.get('If-None-Match') === tag) return new Response(null,{status:304,headers:{ETag:tag}});
   if (photo) {
@@ -203,7 +213,7 @@ function optionalText(value, label, max) {
 }
 export default {
   async fetch(request,env) {
-    try { return await handle(request,env.DB,env.BETTER_AUTH_SECRET); }
+    try { return await handle(request,env); }
     catch (error) {
       if (Number.isInteger(error.status)) return json({error:error.message},error.status);
       if (/UNIQUE constraint failed/.test(error.message)) {
