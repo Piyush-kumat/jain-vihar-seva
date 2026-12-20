@@ -1,5 +1,15 @@
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { View, Pressable, StyleSheet, Alert, Platform, Keyboard, BackHandler, useWindowDimensions } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  BackHandler,
+  Keyboard,
+  Platform,
+  Pressable,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { expo as release } from '../../app.json';
 import Text from '../components/AppText';
@@ -7,8 +17,9 @@ import StatePicker from '../components/StatePicker';
 import { COLORS, FONTS, normalizeMobile } from '../theme';
 import { regions } from '../data/regions.mjs';
 import { useAppActions, useAppData, useAuth, useI18n } from '../store/AppContext';
+import { pickAvatarDataUrl } from '../services/media';
 import { Avatar, FormField, LanguageSwitcher, PrimaryButton, RoleBadge, SecondaryButton } from '../components/ui';
-import { AnimatedPressable, NoticeBanner, hapticError, hapticSuccess } from '../components/motion';
+import { AnimatedPressable, NoticeBanner, hapticError, hapticSelection, hapticSuccess } from '../components/motion';
 import { Page } from '../components/Accessible';
 
 // Profile link groups hoisted to module scope so renders never allocate slices.
@@ -65,10 +76,194 @@ const LinkGroup = memo(function LinkGroup({ title, links, navigate }) {
   );
 });
 
+const ProfileAvatarButton = memo(function ProfileAvatarButton({
+  name,
+  photoSource,
+  hasPhoto,
+  busy,
+  disabled,
+  onPress,
+}) {
+  const { t } = useI18n();
+  const isDisabled = Boolean(busy || disabled);
+  return (
+    <AnimatedPressable
+      onPress={onPress}
+      disabled={isDisabled}
+      pressScale={0.96}
+      haptic="light"
+      accessibilityRole="button"
+      accessibilityLabel={hasPhoto ? t('profile_photo_change') : t('profile_photo_add')}
+      accessibilityState={{ disabled: isDisabled, busy: !!busy }}
+      style={styles.avatarTouch}>
+      <Avatar
+        name={name}
+        size={64}
+        color={COLORS.primaryDeep}
+        photoSource={photoSource}
+      />
+      <View
+        style={styles.avatarBadge}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden>
+        {busy ? (
+          <ActivityIndicator size="small" color={COLORS.white} />
+        ) : (
+          <Ionicons name="camera-outline" size={14} color={COLORS.white} />
+        )}
+      </View>
+    </AnimatedPressable>
+  );
+});
+
+function useProfilePhoto(user, { disabled = false, onClearExternalNotice } = {}) {
+  const { t } = useI18n();
+  const { uploadMyPhoto, removeMyPhoto, memberPhotoSource } = useAppActions();
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoNotice, setPhotoNotice] = useState(null);
+  const photoBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const hasPhoto = Boolean(user?.avatarVersion);
+  const avatarSource = useMemo(
+    () => (user?.id && user?.avatarVersion && memberPhotoSource
+      ? memberPhotoSource(user.id, user.avatarVersion)
+      : null),
+    [user?.id, user?.avatarVersion, memberPhotoSource],
+  );
+
+  const clearPhotoNotice = useCallback(() => {
+    setPhotoNotice(null);
+  }, []);
+
+  const handlePickPhoto = useCallback(async () => {
+    if (photoBusyRef.current || disabled || !user) return;
+    photoBusyRef.current = true;
+    hapticSelection();
+    setPhotoNotice(null);
+    onClearExternalNotice?.();
+
+    let picked;
+    try {
+      picked = await pickAvatarDataUrl();
+    } catch {
+      photoBusyRef.current = false;
+      hapticError();
+      if (mountedRef.current) {
+        setPhotoNotice({ tone: 'error', text: t('group_photo_failed') });
+      }
+      return;
+    }
+
+    if (!picked || picked.cancelled || picked.canceled) {
+      photoBusyRef.current = false;
+      return;
+    }
+
+    if (picked.error) {
+      photoBusyRef.current = false;
+      hapticError();
+      const message = picked.error === 'too-large'
+        ? t('profile_photo_too_large')
+        : picked.error === 'permission'
+          ? t('group_photo_permission')
+          : t('group_photo_failed');
+      if (mountedRef.current) {
+        setPhotoNotice({ tone: 'error', text: message });
+      }
+      return;
+    }
+
+    if (!picked.dataUrl) {
+      photoBusyRef.current = false;
+      hapticError();
+      if (mountedRef.current) {
+        setPhotoNotice({ tone: 'error', text: t('group_photo_failed') });
+      }
+      return;
+    }
+
+    if (mountedRef.current) setPhotoBusy(true);
+    try {
+      const result = await uploadMyPhoto(picked.dataUrl);
+      if (result && result.ok === false) {
+        throw new Error(result.error || t('group_photo_failed'));
+      }
+      hapticSuccess();
+      if (mountedRef.current) {
+        setPhotoNotice({ tone: 'success', text: t('profile_photo_saved') });
+      }
+    } catch (err) {
+      hapticError();
+      if (mountedRef.current) {
+        setPhotoNotice({ tone: 'error', text: err?.message || t('group_photo_failed') });
+      }
+    } finally {
+      photoBusyRef.current = false;
+      if (mountedRef.current) setPhotoBusy(false);
+    }
+  }, [disabled, onClearExternalNotice, t, uploadMyPhoto, user]);
+
+  const handleRemovePhoto = useCallback(() => {
+    if (photoBusyRef.current || disabled || !hasPhoto || !user) return;
+    hapticSelection();
+    Alert.alert(t('profile_photo_remove'), user.name || undefined, [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('profile_photo_remove'),
+        style: 'destructive',
+        onPress: async () => {
+          if (photoBusyRef.current) return;
+          photoBusyRef.current = true;
+          setPhotoNotice(null);
+          onClearExternalNotice?.();
+          if (mountedRef.current) setPhotoBusy(true);
+          try {
+            const result = await removeMyPhoto();
+            if (result && result.ok === false) {
+              throw new Error(result.error || t('profile_save_failed'));
+            }
+            hapticSuccess();
+            if (mountedRef.current) {
+              setPhotoNotice({ tone: 'success', text: t('profile_photo_removed') });
+            }
+          } catch (err) {
+            hapticError();
+            if (mountedRef.current) {
+              setPhotoNotice({ tone: 'error', text: err?.message || t('profile_save_failed') });
+            }
+          } finally {
+            photoBusyRef.current = false;
+            if (mountedRef.current) setPhotoBusy(false);
+          }
+        },
+      },
+    ]);
+  }, [disabled, hasPhoto, onClearExternalNotice, removeMyPhoto, t, user]);
+
+  return {
+    hasPhoto,
+    avatarSource,
+    photoBusy,
+    photoNotice,
+    clearPhotoNotice,
+    handlePickPhoto,
+    handleRemovePhoto,
+  };
+}
+
 export function EditProfileScreen({ goBack, onSaved, right }) {
   const { currentUser: user } = useAuth();
   const { t } = useI18n();
   const { updateProfile } = useAppActions();
+  const { width, fontScale } = useWindowDimensions();
 
   const initialMobileRef = useRef(normalizeMobile(user?.mobile || ''));
   const initialMobile = initialMobileRef.current;
@@ -87,6 +282,15 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showCurrentPassword, setShowCurrentPassword] = useState(false);
 
+  const {
+    hasPhoto,
+    avatarSource,
+    photoBusy,
+    photoNotice,
+    handlePickPhoto,
+    handleRemovePhoto,
+  } = useProfilePhoto(user, { disabled: busy });
+
   const nameRef = useRef(null);
   const cityRef = useRef(null);
   const mobileRef = useRef(null);
@@ -94,10 +298,10 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
   const currentPasswordRef = useRef(null);
 
   useEffect(() => {
-    if (!busy) return;
+    if (!busy && !photoBusy) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => sub.remove();
-  }, [busy]);
+  }, [busy, photoBusy]);
 
   const mobileChanged = form.mobile !== initialMobile;
   const passwordChanged = form.newPassword.trim().length > 0;
@@ -139,11 +343,11 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
   }, []);
 
   const handleBack = useCallback(() => {
-    if (!busy) goBack();
-  }, [busy, goBack]);
+    if (!busy && !photoBusy) goBack();
+  }, [busy, photoBusy, goBack]);
 
   const submit = useCallback(async () => {
-    if (busy || !user) return;
+    if (busy || photoBusy || !user) return;
     const errs = {};
     if (!form.name.trim()) errs.name = t('err_name');
     if (!form.city.trim()) errs.city = t('err_city');
@@ -224,6 +428,7 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
     needsCurrentPassword,
     onSaved,
     passwordChanged,
+    photoBusy,
     t,
     updateProfile,
     user,
@@ -270,8 +475,49 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
 
   if (!user) return null;
 
+  const narrow = width / fontScale < 360;
+
   return (
     <Page title={t('edit_profile')} goBack={handleBack} right={right}>
+      {!!photoNotice && (
+        <NoticeBanner tone={photoNotice.tone} text={photoNotice.text} />
+      )}
+
+      <View style={styles.infoCard}>
+        <View style={[styles.photoEditRow, narrow && styles.identityNarrow]}>
+          <ProfileAvatarButton
+            name={user.name}
+            photoSource={avatarSource}
+            hasPhoto={hasPhoto}
+            busy={photoBusy}
+            disabled={busy}
+            onPress={handlePickPhoto}
+          />
+          <View style={[styles.photoEditActions, narrow && styles.photoEditActionsNarrow]}>
+            <SecondaryButton
+              small
+              icon="camera-outline"
+              title={photoBusy ? t('uploading') : hasPhoto ? t('profile_photo_change') : t('profile_photo_add')}
+              loading={photoBusy}
+              disabled={photoBusy || busy}
+              onPress={handlePickPhoto}
+              style={styles.photoActionBtn}
+            />
+            {hasPhoto && (
+              <SecondaryButton
+                small
+                danger
+                icon="trash-outline"
+                title={t('profile_photo_remove')}
+                disabled={photoBusy || busy}
+                onPress={handleRemovePhoto}
+                style={styles.photoActionBtn}
+              />
+            )}
+          </View>
+        </View>
+      </View>
+
       <View style={styles.infoCard}>
         <Text style={styles.cardHeading} accessibilityRole="header">{t('profile_details_section')}</Text>
         <FormField
@@ -394,8 +640,8 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
       )}
 
       <View style={styles.actions}>
-        <PrimaryButton title={busy ? t('please_wait') : t('save_changes')} loading={busy} onPress={submit} />
-        <SecondaryButton title={t('cancel')} disabled={busy} onPress={handleBack} />
+        <PrimaryButton title={busy ? t('please_wait') : t('save_changes')} loading={busy} disabled={photoBusy} onPress={submit} />
+        <SecondaryButton title={t('cancel')} disabled={busy || photoBusy} onPress={handleBack} />
       </View>
     </Page>
   );
@@ -408,6 +654,16 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
   const { t } = useI18n();
   const { width, fontScale } = useWindowDimensions();
 
+  const {
+    hasPhoto,
+    avatarSource,
+    photoBusy,
+    photoNotice,
+    clearPhotoNotice,
+    handlePickPhoto,
+    handleRemovePhoto,
+  } = useProfilePhoto(user, { onClearExternalNotice: onClearNotice });
+
   const stats = useMemo(() => {
     const counts = indexes?.userCountsMap?.get(user?.id);
     return [
@@ -418,9 +674,10 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
   }, [admin, indexes, user?.id]);
 
   const handleEditProfile = useCallback(() => {
+    clearPhotoNotice();
     onClearNotice?.();
     navigate('editProfile');
-  }, [onClearNotice, navigate]);
+  }, [clearPhotoNotice, onClearNotice, navigate]);
 
   const handleSignOut = useCallback(() => {
     Alert.alert(t('sign_out_confirm_title'), t('sign_out_confirm_body'), [
@@ -440,9 +697,18 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
       {savedNotice && (
         <NoticeBanner tone="success" text={t('profile_saved_msg')} />
       )}
+      {!!photoNotice && (
+        <NoticeBanner tone={photoNotice.tone} text={photoNotice.text} />
+      )}
       <View style={styles.infoCard}>
         <View style={[styles.identity, narrow && styles.identityNarrow]}>
-          <Avatar name={user.name} size={60} color={COLORS.primaryDeep} />
+          <ProfileAvatarButton
+            name={user.name}
+            photoSource={avatarSource}
+            hasPhoto={hasPhoto}
+            busy={photoBusy}
+            onPress={handlePickPhoto}
+          />
           <View style={styles.identityDetails}>
             <Text style={styles.profileName} accessibilityRole="header">{user.name}</Text>
             {!!location && <Text style={styles.profileMeta}>{location}</Text>}
@@ -450,6 +716,28 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
             {!!user.accountRef && <Text selectable style={styles.profileMeta}>{t('account_reference')} · {user.accountRef}</Text>}
             {admin && <RoleBadge role={user.role} />}
           </View>
+        </View>
+        <View style={styles.photoActionsRow}>
+          <SecondaryButton
+            small
+            icon="camera-outline"
+            title={photoBusy ? t('uploading') : hasPhoto ? t('profile_photo_change') : t('profile_photo_add')}
+            loading={photoBusy}
+            disabled={photoBusy}
+            onPress={handlePickPhoto}
+            style={styles.photoActionBtn}
+          />
+          {hasPhoto && (
+            <SecondaryButton
+              small
+              danger
+              icon="trash-outline"
+              title={t('profile_photo_remove')}
+              disabled={photoBusy}
+              onPress={handleRemovePhoto}
+              style={styles.photoActionBtn}
+            />
+          )}
         </View>
         <View style={[styles.stats, narrow && styles.statsNarrow]}>
           {stats.map(([key, count]) => (
@@ -462,6 +750,7 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
         <SecondaryButton
           icon="create-outline"
           title={t('edit_profile')}
+          disabled={photoBusy}
           onPress={handleEditProfile}
         />
       </View>
@@ -486,6 +775,25 @@ const styles = StyleSheet.create({
   identity: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   identityNarrow: { flexDirection: 'column', alignItems: 'flex-start' },
   identityDetails: { minWidth: 0, flexShrink: 1, gap: 4 },
+  avatarTouch: { position: 'relative', alignSelf: 'flex-start' },
+  avatarBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: COLORS.primaryDeep,
+    borderWidth: 2,
+    borderColor: COLORS.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  photoActionsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  photoEditRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
+  photoEditActions: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  photoEditActionsNarrow: { flex: 0, width: '100%' },
+  photoActionBtn: { flexGrow: 1, minWidth: 140 },
   profileName: { fontFamily: FONTS.display, fontSize: 26, lineHeight: 32, letterSpacing: -0.3, color: COLORS.ink },
   profileMeta: { fontFamily: FONTS.regular, fontSize: 17, lineHeight: 24, color: COLORS.muted },
   version: { textAlign: 'center', color: COLORS.muted, fontFamily: FONTS.regular, fontSize: 13 },

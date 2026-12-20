@@ -84,8 +84,14 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
   assert.equal(saved.state.rankings.length,0);
   assert.equal(saved.state.vihars[0].participants,2);
   assert.match(saved.state.users.find(u=>u.id===other.currentUserId).accountRef,/^[A-F0-9]{12}$/);
-  assert.equal(saved.state.users.find(u=>u.id===admin.currentUserId).accountRef,null);
-  assert.equal(saved.state.users.find(u=>u.id===admin.currentUserId).mobile,null);
+  const adminFromOther = saved.state.users.find(u=>u.id===admin.currentUserId);
+  assert.equal(adminFromOther.accountRef,null);
+  assert.equal(adminFromOther.mobile,'9000000001');
+  assert.equal(adminFromOther.city,'Pune');
+  assert.equal(adminFromOther.avatarVersion,null);
+  assert.equal(adminFromOther.state,null);
+  assert.equal(adminFromOther.joinedAt,null);
+  assert.equal(adminFromOther.lastSignIn,null);
   const edit = {...trip,viharId:created.id,title:'Updated',routeSegments:[{to:'Garden',km:3,pins}]};
   await call('vihars/edit',edit,other.token,403);
   const updated = await call('vihars/edit',edit,admin.token);
@@ -1036,7 +1042,7 @@ test('headers, post-mutation ETag, CORS allowlist, 405 Allow, streaming body lim
   }), corsEnv);
   assert.equal(preflightOk.status, 204);
   assert.equal(preflightOk.headers.get('access-control-allow-origin'), 'https://app.example.com');
-  assert.match(preflightOk.headers.get('access-control-allow-methods') || '', /GET.*POST.*OPTIONS/);
+  assert.match(preflightOk.headers.get('access-control-allow-methods') || '', /GET.*POST.*PUT.*DELETE.*OPTIONS/);
   assert.match(preflightOk.headers.get('access-control-allow-headers') || '', /Authorization.*Content-Type.*If-None-Match/);
   assert.match(preflightOk.headers.get('access-control-expose-headers') || '', /ETag.*Server-Timing/);
   assert.equal(preflightOk.headers.get('x-content-type-options'), 'nosniff');
@@ -1054,6 +1060,16 @@ test('headers, post-mutation ETag, CORS allowlist, 405 Allow, streaming body lim
     ['/health', 'POST', 'GET'],
     ['/vihars', 'GET', 'POST'],
     ['/login', 'GET', 'POST'],
+    ['/me/photo', 'PATCH', 'GET, POST, PUT, DELETE'],
+    ['/me/photo/remove', 'GET', 'POST'],
+    ['/members/user-1/photo', 'POST', 'GET'],
+    ['/saints/photo', 'GET', 'POST'],
+    ['/saints/photo/remove', 'GET', 'POST'],
+    ['/saints/saint-1/photo', 'POST', 'GET'],
+    ['/vihars/complete', 'GET', 'POST'],
+    ['/vihars/vihar-1/complete', 'GET', 'POST'],
+    ['/.well-known/assetlinks.json', 'POST', 'GET'],
+    ['/v/vihar-1', 'POST', 'GET'],
   ]) {
     const res = await worker.fetch(new Request('https://local' + path, { method }), env);
     assert.equal(res.status, 405, `${method} ${path} should be 405`);
@@ -1137,13 +1153,21 @@ test('headers, post-mutation ETag, CORS allowlist, 405 Allow, streaming body lim
   assert.equal(afterCreate304.status, 304);
 
   // 6. Streaming UTF-8 byte limit (413) & invalid JSON (400) without Content-Type
-  const oversized = await worker.fetch(new Request('https://local/saints', {
+  const oversized = await worker.fetch(new Request('https://local/profile', {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + admin.token },
-    body: JSON.stringify({ name: 'A', note: 'अ'.repeat(30000) }), // 90,000 UTF-8 bytes > 64,000
+    body: JSON.stringify({ name: 'A', city: 'अ'.repeat(30000) }), // 90,000 UTF-8 bytes > 64,000
   }), env);
   assert.equal(oversized.status, 413);
   assert.equal((await oversized.json()).error, 'Request too large.');
+
+  const oversizedSaint = await worker.fetch(new Request('https://local/saints', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin.token },
+    body: JSON.stringify({ name: 'A', dataUrl: 'a'.repeat(1_550_000) }), // > 1,500,000 bytes
+  }), env);
+  assert.equal(oversizedSaint.status, 413);
+  assert.equal((await oversizedSaint.json()).error, 'Request too large.');
 
   const invalidJson = await worker.fetch(new Request('https://local/saints', {
     method: 'POST',
@@ -1237,4 +1261,445 @@ test('fast WebCrypto bearer auth matches Better Auth and skips schema introspect
     headers: { Authorization: 'Bearer ' + user.token },
   }), env);
   assert.equal(expiredRes.status, 401);
+});
+
+test('user profile avatars: POST/PUT /me/photo, GET /me/photo & /members/:id/photo, 304 zero-BLOB read, DELETE /me/photo', async t => {
+  const { db, DB, BETTER_AUTH_SECRET, queries } = createInstrumentedHarness(t);
+  const env = { DB, BETTER_AUTH_SECRET };
+
+  // Confirm 0010 covering indexes exist
+  const indexNames = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name),
+  );
+  assert.ok(indexNames.has('idx_user_photos_meta'), 'Missing idx_user_photos_meta');
+  assert.ok(indexNames.has('idx_saint_photos_meta'), 'Missing idx_saint_photos_meta');
+
+  async function call(path, data, token, status = 200, method) {
+    const m = method || (data !== undefined ? 'POST' : 'GET');
+    const req = new Request('https://local/' + path, {
+      method: m,
+      body: data !== undefined ? JSON.stringify(data) : undefined,
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    });
+    const res = await worker.fetch(req, env);
+    const result = await res.json();
+    assert.equal(res.status, status, `${m} ${path} ${result.error || ''}`);
+    return { res, result };
+  }
+
+  const { result: alice } = await call('signup', {
+    name: 'Alice Shah', mobile: '9000000101', city: 'Pune', state: 'Maharashtra', password: 'Six!42',
+  });
+  const { result: bob } = await call('signup', {
+    name: 'Bob Jain', mobile: '9000000102', city: 'Surat', state: 'Gujarat', password: 'Six!42',
+  });
+
+  // No avatar initially
+  assert.equal(alice.state.users.find(u => u.id === alice.currentUserId).avatarVersion, null);
+  await call('me/photo', undefined, alice.token, 404);
+  await call(`members/${alice.currentUserId}/photo`, undefined, bob.token, 404);
+  await call('me/photo', { dataUrl: 'x' }, null, 401);
+
+  const smallPng = new Uint8Array(512);
+  smallPng.set([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], 0);
+  for (let i = 8; i < smallPng.length; i++) smallPng[i] = i & 0xFF;
+  const pngUrl = 'data:image/png;base64,' + Buffer.from(smallPng).toString('base64');
+
+  const webpBytes = new Uint8Array(640);
+  for (let i = 0; i < webpBytes.length; i++) webpBytes[i] = (i * 7) & 0xFF;
+  const webpUrl = 'data:image/webp;base64,' + Buffer.from(webpBytes).toString('base64');
+
+  // Reject bad inputs, too small (<256B), and too large (>512KB)
+  await call('me/photo', { dataUrl: 'not-valid' }, alice.token, 400);
+  await call('me/photo', { dataUrl: 'data:image/gif;base64,' + Buffer.alloc(300, 1).toString('base64') }, alice.token, 400);
+  await call('me/photo', { dataUrl: 'data:image/png;base64,' + Buffer.alloc(100, 1).toString('base64') }, alice.token, 400);
+  const tooLargeAvatar = 'data:image/jpeg;base64,' + Buffer.alloc(520_000, 2).toString('base64');
+  await call('me/photo', { dataUrl: tooLargeAvatar }, alice.token, 413);
+
+  // Upload via POST /me/photo
+  const { result: uploaded } = await call('me/photo', { dataUrl: pngUrl }, alice.token);
+  const v1 = uploaded.state.users.find(u => u.id === alice.currentUserId).avatarVersion;
+  assert.ok(v1);
+
+  // Fellow member Bob sees Alice's avatarVersion and fetches GET /members/:id/photo
+  const { result: bobState } = await call('state', undefined, bob.token);
+  const aliceFromBob = bobState.state.users.find(u => u.id === alice.currentUserId);
+  assert.equal(aliceFromBob.avatarVersion, v1);
+  assert.equal(aliceFromBob.mobile, '9000000101');
+  assert.equal(aliceFromBob.city, 'Pune');
+  assert.equal(aliceFromBob.state, null);
+  assert.equal(aliceFromBob.joinedAt, null);
+  assert.equal(aliceFromBob.lastSignIn, null);
+  assert.equal(aliceFromBob.accountRef, null);
+
+  // Unauthenticated member photo fetch fails 401
+  const unauthedPhoto = await worker.fetch(
+    new Request(`https://local/members/${alice.currentUserId}/photo`),
+    env,
+  );
+  assert.equal(unauthedPhoto.status, 401);
+
+  // Unversioned fetch -> private, no-cache
+  const unversioned = await worker.fetch(
+    new Request(`https://local/members/${alice.currentUserId}/photo`, {
+      headers: { Authorization: 'Bearer ' + bob.token },
+    }),
+    env,
+  );
+  assert.equal(unversioned.status, 200);
+  assert.equal(unversioned.headers.get('content-type'), 'image/png');
+  assert.equal(unversioned.headers.get('cache-control'), 'private, no-cache');
+  assert.equal(unversioned.headers.get('vary'), 'Authorization');
+  const avatarEtag = unversioned.headers.get('etag');
+  assert.equal(avatarEtag, `"${v1}"`);
+  assert.deepEqual(new Uint8Array(await unversioned.arrayBuffer()), smallPng);
+
+  // Versioned fetch -> private, max-age=604800, immutable
+  const versioned = await worker.fetch(
+    new Request(`https://local/members/${alice.currentUserId}/photo?v=${encodeURIComponent(v1)}`, {
+      headers: { Authorization: 'Bearer ' + bob.token },
+    }),
+    env,
+  );
+  assert.equal(versioned.status, 200);
+  assert.equal(versioned.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  await versioned.arrayBuffer();
+
+  // If-None-Match 304 on /members/:id/photo reads ZERO BLOB bytes
+  queries.length = 0;
+  const hit304 = await worker.fetch(
+    new Request(`https://local/members/${alice.currentUserId}/photo?v=${encodeURIComponent(v1)}`, {
+      headers: { Authorization: 'Bearer ' + bob.token, 'If-None-Match': avatarEtag },
+    }),
+    env,
+  );
+  assert.equal(hit304.status, 304);
+  assert.equal(hit304.headers.get('etag'), avatarEtag);
+  assert.equal(hit304.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  assert.equal(queries.some(q => /\bbytes\b/i.test(q)), false, '304 probe must never select BLOB bytes');
+
+  // Replace via PUT /me/photo and verify GET /me/photo
+  const { result: replaced } = await call('me/photo', { dataUrl: webpUrl }, alice.token, 200, 'PUT');
+  const v2 = replaced.state.users.find(u => u.id === alice.currentUserId).avatarVersion;
+  assert.ok(v2);
+  const myPhotoRes = await worker.fetch(
+    new Request('https://local/me/photo', {
+      headers: { Authorization: 'Bearer ' + alice.token },
+    }),
+    env,
+  );
+  assert.equal(myPhotoRes.status, 200);
+  assert.equal(myPhotoRes.headers.get('content-type'), 'image/webp');
+  assert.deepEqual(new Uint8Array(await myPhotoRes.arrayBuffer()), webpBytes);
+
+  // Delete via DELETE /me/photo
+  const { result: deleted } = await call('me/photo', undefined, alice.token, 200, 'DELETE');
+  assert.equal(deleted.state.users.find(u => u.id === alice.currentUserId).avatarVersion, null);
+  await call(`members/${alice.currentUserId}/photo`, undefined, bob.token, 404);
+
+  // Re-upload and remove via POST /me/photo/remove
+  await call('me/photo', { dataUrl: pngUrl }, alice.token);
+  const { result: removed } = await call('me/photo/remove', {}, alice.token);
+  assert.equal(removed.state.users.find(u => u.id === alice.currentUserId).avatarVersion, null);
+  await call('me/photo', undefined, alice.token, 404);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('saint category (sadhu/sadhvi) and saint photos: create with photo, upload, fetch + 304, remove', async t => {
+  const { db, DB, BETTER_AUTH_SECRET, queries } = createInstrumentedHarness(t);
+  const env = { DB, BETTER_AUTH_SECRET };
+
+  async function call(path, data, token, status = 200) {
+    const req = new Request('https://local/' + path, {
+      method: data !== undefined ? 'POST' : 'GET',
+      body: data !== undefined ? JSON.stringify(data) : undefined,
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    });
+    const res = await worker.fetch(req, env);
+    const result = await res.json();
+    assert.equal(res.status, status, `${path} ${result.error || ''}`);
+    return result;
+  }
+
+  const admin = await call('signup', {
+    name: 'Saint Admin', mobile: '9000000110', city: 'Pune', state: 'Maharashtra', password: 'Six!42',
+  });
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+  const member = await call('signup', {
+    name: 'Saint Member', mobile: '9000000111', city: 'Pune', state: 'Maharashtra', password: 'Six!42',
+  });
+
+  const img1 = Uint8Array.from(Buffer.alloc(512, 0x42));
+  const img2 = Uint8Array.from(Buffer.alloc(768, 0x7E));
+  const dataUrl1 = 'data:image/jpeg;base64,' + Buffer.from(img1).toString('base64');
+  const dataUrl2 = 'data:image/png;base64,' + Buffer.from(img2).toString('base64');
+
+  // Category validation
+  const badCat = await call('saints', { name: 'Bad Cat', category: 'other' }, admin.token, 400);
+  assert.equal(badCat.error, 'Choose Sadhu Ji or Sadhvi Ji.');
+  await call('saints', { name: 'Bad Cat Num', category: 123 }, admin.token, 400);
+  assert.throws(() =>
+    db.prepare("INSERT INTO saints(id,name,category,status) VALUES('bad','X','invalid','approved')").run(),
+  );
+
+  // Create Sadhu with default category and no photo
+  const sadhu = await call('saints', { name: 'Muni Shri A' }, admin.token);
+  const sadhuRow = sadhu.state.saints.find(s => s.id === sadhu.id);
+  assert.equal(sadhuRow.category, 'sadhu');
+  assert.equal(sadhuRow.photoVersion, null);
+
+  // Create Sadhvi WITH photo in the same POST /saints request
+  const sadhvi = await call('saints', {
+    name: 'Sadhvi Shri B',
+    category: '  Sadhvi  ',
+    order: 'Shwetambar',
+    city: 'Surat',
+    dataUrl: dataUrl1,
+  }, admin.token);
+  const sadhviRow = sadhvi.state.saints.find(s => s.id === sadhvi.id);
+  assert.equal(sadhviRow.category, 'sadhvi');
+  assert.ok(sadhviRow.photoVersion);
+
+  // Member fetches saint photo + 304 zero-BLOB read
+  const fetched = await worker.fetch(
+    new Request(`https://local/saints/${sadhvi.id}/photo?v=${encodeURIComponent(sadhviRow.photoVersion)}`, {
+      headers: { Authorization: 'Bearer ' + member.token },
+    }),
+    env,
+  );
+  assert.equal(fetched.status, 200);
+  assert.equal(fetched.headers.get('content-type'), 'image/jpeg');
+  assert.equal(fetched.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  const saintEtag = fetched.headers.get('etag');
+  assert.equal(saintEtag, `"${sadhviRow.photoVersion}"`);
+  assert.deepEqual(new Uint8Array(await fetched.arrayBuffer()), img1);
+
+  queries.length = 0;
+  const hit304 = await worker.fetch(
+    new Request(`https://local/saints/${sadhvi.id}/photo`, {
+      headers: { Authorization: 'Bearer ' + member.token, 'If-None-Match': saintEtag },
+    }),
+    env,
+  );
+  assert.equal(hit304.status, 304);
+  assert.equal(hit304.headers.get('cache-control'), 'private, no-cache');
+  assert.equal(queries.some(q => /\bbytes\b/i.test(q)), false, '304 probe must never select BLOB bytes');
+
+  // Permissions & upload/replace/remove via /saints/photo & /saints/photo/remove
+  const nonAdminErr = await call('saints/photo', { saintId: sadhu.id, dataUrl: dataUrl2 }, member.token, 403);
+  assert.equal(nonAdminErr.error, 'Only admins can update saint photos.');
+  await call('saints/photo/remove', { saintId: sadhvi.id }, member.token, 403);
+  await call('saints/photo', { saintId: 'missing', dataUrl: dataUrl2 }, admin.token, 404);
+  await call('saints/photo/remove', { saintId: 'missing' }, admin.token, 404);
+
+  const uploaded = await call('saints/photo', { saintId: sadhu.id, dataUrl: dataUrl2 }, admin.token);
+  const sadhuPhotoVer = uploaded.state.saints.find(s => s.id === sadhu.id).photoVersion;
+  assert.ok(sadhuPhotoVer);
+  const fetched2 = await worker.fetch(
+    new Request(`https://local/saints/${sadhu.id}/photo`, {
+      headers: { Authorization: 'Bearer ' + member.token },
+    }),
+    env,
+  );
+  assert.equal(fetched2.status, 200);
+  assert.equal(fetched2.headers.get('content-type'), 'image/png');
+  assert.deepEqual(new Uint8Array(await fetched2.arrayBuffer()), img2);
+
+  const removed = await call('saints/photo/remove', { saintId: sadhu.id }, admin.token);
+  assert.equal(removed.state.saints.find(s => s.id === sadhu.id).photoVersion, null);
+  const afterRemove = await worker.fetch(
+    new Request(`https://local/saints/${sadhu.id}/photo`, {
+      headers: { Authorization: 'Bearer ' + member.token },
+    }),
+    env,
+  );
+  assert.equal(afterRemove.status, 404);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('admin mark Vihar completed/reopen, completion guards, and registeredUserIds / presentUserIds', async t => {
+  const { db, DB, BETTER_AUTH_SECRET } = createInstrumentedHarness(t);
+  const env = { DB, BETTER_AUTH_SECRET };
+
+  async function call(path, data, token, status = 200) {
+    const req = new Request('https://local/' + path, {
+      method: data !== undefined ? 'POST' : 'GET',
+      body: data !== undefined ? JSON.stringify(data) : undefined,
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    });
+    const res = await worker.fetch(req, env);
+    const result = await res.json();
+    assert.equal(res.status, status, `${path} ${result.error || ''}`);
+    return result;
+  }
+
+  const admin = await call('signup', {
+    name: 'Complete Admin', mobile: '9000000120', city: 'Pune', state: 'Maharashtra', password: 'Six!42',
+  });
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+  const member1 = await call('signup', {
+    name: 'Sevak One', mobile: '9000000121', city: 'Pune', state: 'Maharashtra', password: 'Six!42',
+  });
+  const member2 = await call('signup', {
+    name: 'Sevak Two', mobile: '9000000122', city: 'Nashik', state: 'Maharashtra', password: 'Six!42',
+  });
+
+  const today = day();
+  const yesterday = new Date(Date.parse(today) - 86400000).toISOString().slice(0, 10);
+  const created = await call('vihars', {
+    title: 'Active Completion Walk',
+    startSlot: 'morning',
+    startDate: today,
+    endDate: today,
+    sanghId: 'SANGH001',
+    startCity: 'Pune',
+    routeSegments: [{ to: 'Derasar', km: 4 }],
+  }, admin.token);
+
+  await call('register', { viharId: created.id }, member1.token);
+  await call('attendance/admin', { viharId: created.id, userId: member1.currentUserId, present: true }, admin.token);
+
+  // Regular member sees registeredUserIds & presentUserIds on Vihar without seeing other users' attendance rows
+  const member2State = await call('state', undefined, member2.token);
+  const vFromMember2 = member2State.state.vihars.find(v => v.id === created.id);
+  assert.deepEqual([...vFromMember2.registeredUserIds].sort(), [admin.currentUserId, member1.currentUserId].sort());
+  assert.deepEqual(vFromMember2.presentUserIds, [member1.currentUserId]);
+  assert.equal(member2State.state.attendance.length, 0);
+  assert.equal(member2State.state.registrations.length, 0);
+
+  // Non-admin cannot mark completed
+  const errMember = await call('vihars/complete', { viharId: created.id }, member1.token, 403);
+  assert.equal(errMember.error, 'Only admins can mark a Vihar completed.');
+  await call('vihars/complete', { viharId: 'missing' }, admin.token, 404);
+  await call('vihars/complete', { viharId: created.id, completed: 'yes' }, admin.token, 400);
+
+  // Admin marks Vihar completed
+  const done = await call('vihars/complete', { viharId: created.id }, admin.token);
+  const doneVihar = done.state.vihars.find(v => v.id === created.id);
+  assert.equal(doneVihar.status, 'completed');
+  assert.ok(doneVihar.completedAt);
+  assert.equal(doneVihar.completedBy, admin.currentUserId);
+
+  // Participation mutations are blocked on completed Vihar
+  await call('register', { viharId: created.id }, member2.token, 400);
+  await call('register/withdraw', { viharId: created.id }, member1.token, 400);
+  await call('register/remove', { viharId: created.id, userId: member1.currentUserId }, admin.token, 400);
+  await call('attendance', { viharId: created.id }, admin.token, 400);
+  await call('attendance/admin', { viharId: created.id, userId: admin.currentUserId, present: true }, admin.token, 400);
+
+  // Reopen via parameterized route POST /vihars/:id/complete with { completed: false }
+  const reopened = await call(`vihars/${created.id}/complete`, { completed: false }, admin.token);
+  const reopenedVihar = reopened.state.vihars.find(v => v.id === created.id);
+  assert.equal(reopenedVihar.status, 'active');
+  assert.equal(reopenedVihar.completedAt, null);
+  assert.equal(reopenedVihar.completedBy, null);
+
+  // After reopening, member2 can register and admin can mark them present
+  await call('register', { viharId: created.id }, member2.token);
+  const afterPresent = await call('attendance/admin', { viharId: created.id, userId: member2.currentUserId, present: true }, admin.token);
+  const updatedV = afterPresent.state.vihars.find(v => v.id === created.id);
+  assert.equal(updatedV.registeredUserIds.length, 3);
+  assert.deepEqual([...updatedV.presentUserIds].sort(), [member1.currentUserId, member2.currentUserId].sort());
+
+  // Past-date Vihar cannot be reopened
+  db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km,created_by)
+    VALUES('v-past','SANGH001','Past Walk','Pune','Temple',?,?,'completed','approved',2,?)`).run(yesterday, yesterday, admin.currentUserId);
+  await call('vihars/complete', { viharId: 'v-past', completed: false }, admin.token, 400);
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+test('public /.well-known/assetlinks.json and /v/:id OG share page (XSS-safe, no PII, 404 for hidden)', async t => {
+  const { db, DB, BETTER_AUTH_SECRET } = createInstrumentedHarness(t);
+  const env = { DB, BETTER_AUTH_SECRET };
+
+  // 1. Assetlinks endpoint is public, cached, and contains exact Android package + SHA-256 fingerprint
+  const alRes = await worker.fetch(new Request('https://vihar-hub.example.org/.well-known/assetlinks.json'), env);
+  assert.equal(alRes.status, 200);
+  assert.equal(alRes.headers.get('cache-control'), 'public, max-age=3600');
+  assert.equal(alRes.headers.get('vary'), null);
+  const alBody = await alRes.json();
+  assert.equal(Array.isArray(alBody), true);
+  assert.equal(alBody[0].target.package_name, 'com.piyushkumat.jainviharseva');
+  assert.deepEqual(alBody[0].target.sha256_cert_fingerprints, [
+    'F4:29:F0:0C:AC:86:E2:47:A3:F6:76:B7:1B:D1:A8:62:D4:63:C6:1C:FF:15:32:CE:DB:3E:A6:8B:11:D9:9F:E6',
+  ]);
+
+  // 2. Seed an admin and create a Vihar containing HTML/XSS characters and private schedule/routeNote
+  const adminRes = await worker.fetch(new Request('https://vihar-hub.example.org/signup', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'Private Organiser Name',
+      mobile: '9988776655',
+      city: 'Pune',
+      state: 'Maharashtra',
+      password: 'Six!42',
+    }),
+  }), env);
+  const admin = await adminRes.json();
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+
+  const today = day();
+  const vRes = await worker.fetch(new Request('https://vihar-hub.example.org/vihars', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin.token },
+    body: JSON.stringify({
+      title: 'Seva <script>alert("xss")</script> & Walk',
+      startDate: today,
+      endDate: today,
+      sanghId: 'SANGH001',
+      startCity: '<b>Pune</b>',
+      startSlot: 'morning',
+      sadhuName: 'Acharya "Shri" Ji',
+      sadhuCount: 3,
+      sadhviName: 'Sadhvi <Ji>',
+      sadhviCount: 2,
+      schedule: 'SECRET_SCHEDULE_9988776655',
+      routeNote: 'SECRET_NOTE_PRIVATE',
+      routeSegments: [{ to: 'Derasar & Hall', km: 5.5 }],
+    }),
+  }), env);
+  const created = await vRes.json();
+
+  // Public GET /v/:id without auth returns 200 HTML with OG tags, escaped HTML, deep links, APK link, NO PII
+  const shareRes = await worker.fetch(
+    new Request(`https://vihar-hub.example.org/v/${encodeURIComponent(created.id)}`),
+    env,
+  );
+  assert.equal(shareRes.status, 200);
+  assert.match(shareRes.headers.get('content-type') || '', /^text\/html/i);
+  assert.equal(shareRes.headers.get('vary'), null);
+  const html = await shareRes.text();
+  assert.match(html, /property="og:title"/);
+  assert.match(html, /property="og:description"/);
+  assert.match(html, /property="og:type" content="website"/);
+  assert.match(html, /property="og:site_name" content="Vihar Hub"/);
+  assert.ok(html.includes(`https://vihar-hub.example.org/v/${encodeURIComponent(created.id)}`));
+  assert.ok(html.includes(`intent://vihar/${encodeURIComponent(created.id)}#Intent;scheme=jainviharseva;package=com.piyushkumat.jainviharseva;end`));
+  assert.ok(html.includes(`jainviharseva://vihar/${encodeURIComponent(created.id)}`));
+  assert.ok(html.includes('https://github.com/Piyush-kumat/jain-vihar-seva/releases/latest'));
+  assert.ok(html.includes('Shrirampur Jain Sangh'));
+  assert.ok(html.includes('5.5 km'));
+  // Escaped XSS payloads, never raw script tags
+  assert.equal(html.includes('<script>alert'), false);
+  assert.ok(html.includes('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;'));
+  assert.equal(html.includes('<b>Pune</b>'), false);
+  assert.ok(html.includes('&lt;b&gt;Pune&lt;/b&gt;'));
+  // Zero PII or private notes
+  assert.equal(html.includes('9988776655'), false);
+  assert.equal(html.includes('Private Organiser Name'), false);
+  assert.equal(html.includes('SECRET_SCHEDULE_9988776655'), false);
+  assert.equal(html.includes('SECRET_NOTE_PRIVATE'), false);
+
+  // 3. Missing, cancelled, and pending Vihars return 404 HTML
+  db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km)
+    VALUES('v-canc','SANGH001','Cancelled','Pune','Temple',?,?,'cancelled','approved',2)`).run(today, today);
+  db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km)
+    VALUES('v-pend','SANGH001','Pending','Pune','Temple',?,?,'planned','pending',2)`).run(today, today);
+  for (const hiddenId of ['does-not-exist', 'v-canc', 'v-pend']) {
+    const r = await worker.fetch(new Request(`https://vihar-hub.example.org/v/${hiddenId}`), env);
+    assert.equal(r.status, 404, `Expected 404 for /v/${hiddenId}`);
+    assert.match(r.headers.get('content-type') || '', /^text\/html/i);
+    const bodyText = await r.text();
+    assert.match(bodyText, /Vihar not found/i);
+  }
 });

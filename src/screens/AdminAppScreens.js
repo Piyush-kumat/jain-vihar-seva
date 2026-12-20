@@ -11,7 +11,7 @@ import { AnimatedPressable, hapticError, hapticSelection, hapticSuccess } from '
 import { Avatar, EmptyState, Field, PrimaryButton, SecondaryButton, StatCard } from '../components/ui';
 import { PosterSheet } from '../components/Poster';
 import { AuthedImage } from '../components/AuthedImage';
-import { pickPhotoDataUrl } from '../services/media';
+import { openWhatsAppText, pickPhotoDataUrl, shareViharInvite } from '../services/media';
 import { MemberScreen, PublishScreen } from './AdminScreens';
 import { AttendanceScreen, NotificationsScreen, SaintsScreen, SevaksScreen } from './SevaScreens';
 import { HistoryScreen, Top3Screen } from './RecognitionScreens';
@@ -99,6 +99,23 @@ function statusKeyOf(v, today = todayISO()) {
   if (v.endDate && v.endDate < today) return 'completed';
   if (v.startDate && v.startDate <= today) return 'active';
   return 'planned';
+}
+
+function buildViharInvite(v, sanghName, viharShareUrl, language, t) {
+  const url = viharShareUrl ? viharShareUrl(v.id) : '';
+  const route = t('route_line', { start: v.startCity, dest: v.destination, km: v.distanceKm });
+  const dates = !v.endDate || v.startDate === v.endDate
+    ? formatDate(v.startDate, language)
+    : t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) });
+  const message = t('share_vihar_invite_body', {
+    title: v.title,
+    route,
+    dates,
+    url,
+    sangh: sanghName,
+    sanghName,
+  });
+  return { url, route, dates, message };
 }
 
 const ListGap = memo(function ListGap() {
@@ -194,7 +211,12 @@ const ViharManageRow = memo(function ViharManageRow({ v, registered, attended, m
 
 const MemberRow = memo(function MemberRow({ user, registered, attended, isMe, onSelect }) {
   const { t, tp } = useI18n();
+  const { memberPhotoSource } = useAppActions();
   const handlePress = useCallback(() => onSelect(user.id), [onSelect, user.id]);
+  const avatarSource = useMemo(
+    () => (user.avatarVersion && memberPhotoSource ? memberPhotoSource(user.id, user.avatarVersion) : null),
+    [user.id, user.avatarVersion, memberPhotoSource],
+  );
   const subtitle = [
     user.city,
     ROLE_KEYS[user.role] ? t(ROLE_KEYS[user.role]) : user.role,
@@ -209,7 +231,7 @@ const MemberRow = memo(function MemberRow({ user, registered, attended, isMe, on
       style={s.card}
     >
       <View style={s.row}>
-        <Avatar name={user.name} size={48} color={COLORS.primaryDeep} />
+        <Avatar name={user.name} size={48} color={COLORS.primaryDeep} photoSource={avatarSource} />
         <View style={s.memberInfo}>
           <Text style={s.rowTitle}>{user.name}{isMe ? ` · ${t('you_suffix')}` : ''}</Text>
           <Text style={s.meta}>{subtitle}</Text>
@@ -237,6 +259,11 @@ const RosterItem = memo(function RosterItem({
   onRemove,
 }) {
   const { t } = useI18n();
+  const { memberPhotoSource } = useAppActions();
+  const avatarSource = useMemo(
+    () => (person.avatarVersion && memberPhotoSource ? memberPhotoSource(person.id, person.avatarVersion) : null),
+    [person.id, person.avatarVersion, memberPhotoSource],
+  );
   const handleOpen = useCallback(() => onOpenMember(person.id), [onOpenMember, person.id]);
   const handleMark = useCallback(() => onToggleAttendance(person, true), [onToggleAttendance, person]);
   const handleUndo = useCallback(() => onToggleAttendance(person, false), [onToggleAttendance, person]);
@@ -256,7 +283,7 @@ const RosterItem = memo(function RosterItem({
           style={s.rosterRowTouch}
         >
           <View style={s.rosterRow}>
-            <Avatar name={person.name} size={48} color={COLORS.primaryDeep} />
+            <Avatar name={person.name} size={48} color={COLORS.primaryDeep} photoSource={avatarSource} />
             <View style={s.rosterInfo}>
               <Text style={s.rowTitle}>
                 {person.name}{isOrganiser ? ` · ${t('organiser_word')}` : ''}{isMe ? ` · ${t('you_suffix')}` : ''}
@@ -336,7 +363,17 @@ const ManageHeader = memo(function ManageHeader({
   todayAttended,
   hasVerifiedSelfAtt,
   feedback,
+  showShareBanner,
+  onDismissShareBanner,
+  canMarkDone,
+  canReopen,
+  completing,
+  statusFeedback,
   onEdit,
+  onMarkDone,
+  onReopen,
+  onShareLink,
+  onShareWhatsApp,
   onCheckIn,
   onRegister,
   onWithdraw,
@@ -351,8 +388,43 @@ const ManageHeader = memo(function ManageHeader({
     : t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) });
   const isErrorMsg = !!(feedback && !feedback.ok);
   const isOkMsg = !!(feedback && feedback.ok && !feedback.busy && feedback.message);
+  const isStatusErr = !!(statusFeedback && !statusFeedback.ok && statusFeedback.error);
+  const isStatusOk = !!(statusFeedback && statusFeedback.ok && statusFeedback.message);
   return (
     <View style={s.sectionStack}>
+      {showShareBanner && (
+        <View style={s.publishedBanner}>
+          <View style={s.bannerTopRow}>
+            <View style={s.bannerTitleRow}>
+              <Ionicons accessible={false} name="checkmark-circle" size={24} color={COLORS.green} />
+              <Text style={s.bannerTitle} accessibilityRole="header">{t('share_vihar_invite_title')}</Text>
+            </View>
+            <AnimatedPressable
+              pressScale={0.94}
+              haptic="light"
+              accessibilityRole="button"
+              accessibilityLabel={t('close')}
+              onPress={onDismissShareBanner}
+              style={s.bannerCloseBtn}
+            >
+              <Ionicons accessible={false} name="close" size={22} color={COLORS.muted} />
+            </AnimatedPressable>
+          </View>
+          <Text style={s.meta}>{t('publish_hint_line')}</Text>
+          <PrimaryButton
+            icon="logo-whatsapp"
+            title={t('share_vihar_whatsapp')}
+            onPress={onShareWhatsApp}
+            style={s.whatsappBtn}
+          />
+          <SecondaryButton
+            icon="share-social-outline"
+            title={t('share_vihar_link')}
+            onPress={onShareLink}
+          />
+        </View>
+      )}
+
       <View style={s.card}>
         <View style={s.viharTop}>
           <Text style={s.viharTitle}>{v.title}</Text>
@@ -372,6 +444,46 @@ const ManageHeader = memo(function ManageHeader({
         <ManageRow icon="time-outline" label={t('assembly_schedule_title')} value={assemblyText || t('schedule_tba')} />
         <GoogleMapsButton vihar={v} />
         <SecondaryButton icon="create-outline" title={t('edit_vihar')} onPress={onEdit} />
+        {isStatusErr && <Text accessibilityRole="alert" style={s.error}>{statusFeedback.error}</Text>}
+        {isStatusOk && <Text accessibilityLiveRegion="polite" style={s.feedbackOk}>{statusFeedback.message}</Text>}
+        {canMarkDone && (
+          <PrimaryButton
+            icon="checkmark-done-outline"
+            title={t('mark_vihar_done')}
+            loading={completing}
+            disabled={completing || !!feedback?.busy}
+            onPress={onMarkDone}
+            style={s.markDoneBtn}
+          />
+        )}
+        {!canMarkDone && canReopen && (
+          <SecondaryButton
+            icon="refresh-outline"
+            title={t('reopen_vihar')}
+            loading={completing}
+            disabled={completing || !!feedback?.busy}
+            onPress={onReopen}
+          />
+        )}
+        <View style={s.shareSection}>
+          <Text style={s.shareSectionTitle}>{t('share_vihar_invite_title')}</Text>
+          <View style={s.shareActionRow}>
+            <SecondaryButton
+              small
+              icon="logo-whatsapp"
+              title={t('share_vihar_whatsapp')}
+              onPress={onShareWhatsApp}
+              style={s.shareActionBtn}
+            />
+            <SecondaryButton
+              small
+              icon="share-social-outline"
+              title={t('share_vihar_link')}
+              onPress={onShareLink}
+              style={s.shareActionBtn}
+            />
+          </View>
+        </View>
       </View>
 
       <View style={s.card}>
@@ -488,6 +600,7 @@ const ManageFooter = memo(function ManageFooter({
 export function AdminDashboardScreen({ navigate }) {
   const { state, indexes } = useAppData();
   const { currentUser } = useAuth();
+  const { viharShareUrl } = useAppActions();
   const { t, tp, language } = useI18n();
 
   const vihars = state?.vihars || EMPTY_LIST;
@@ -503,12 +616,50 @@ export function AdminDashboardScreen({ navigate }) {
       || null;
   }, [vihars]);
 
+  const featuredSanghName = useMemo(
+    () => (featured ? (indexes?.sanghsById?.get(featured.sanghId)?.name || '') : ''),
+    [indexes, featured],
+  );
+
   const recentVihars = useMemo(() => vihars.slice(0, 3), [vihars]);
 
   const openManage = useCallback(viharId => navigate('manage', { viharId }), [navigate]);
   const openFeatured = useCallback(() => {
     if (featured) navigate('manage', { viharId: featured.id });
   }, [featured, navigate]);
+
+  const shareFeaturedLink = useCallback(async () => {
+    if (!featured) return;
+    hapticSelection();
+    const { url, message } = buildViharInvite(featured, featuredSanghName, viharShareUrl, language, t);
+    try {
+      const res = await shareViharInvite({ vihar: featured, sanghName: featuredSanghName, url, message });
+      if (res && res.ok === false && res.error) {
+        hapticError();
+        Alert.alert(t('share_vihar_invite_title'), res.error);
+      }
+    } catch {
+      hapticError();
+    }
+  }, [featured, featuredSanghName, viharShareUrl, language, t]);
+
+  const shareFeaturedWhatsApp = useCallback(async () => {
+    if (!featured) return;
+    hapticSelection();
+    const { url, message } = buildViharInvite(featured, featuredSanghName, viharShareUrl, language, t);
+    try {
+      const res = await openWhatsAppText(message);
+      if (res && res.ok === false) {
+        await shareViharInvite({ vihar: featured, sanghName: featuredSanghName, url, message });
+      }
+    } catch {
+      try {
+        await shareViharInvite({ vihar: featured, sanghName: featuredSanghName, url, message });
+      } catch {
+        hapticError();
+      }
+    }
+  }, [featured, featuredSanghName, viharShareUrl, language, t]);
 
   const featuredStatus = featured ? statusOf(featured) : null;
   const featuredCounts = featured ? (viharCountsMap?.get(featured.id) || EMPTY_COUNTS) : EMPTY_COUNTS;
@@ -562,6 +713,22 @@ export function AdminDashboardScreen({ navigate }) {
           <Text style={s.meta}>{formatDate(featured.startDate, language)} – {formatDate(featured.endDate, language)} · {t('route_line', { start: featured.startCity, dest: featured.destination, km: featured.distanceKm })}</Text>
           <Text style={s.body}>{t('regs_attended_line', { regs: featuredCounts.registered, att: featuredCounts.attended })}</Text>
           <PrimaryButton title={t('manage_this_vihar_btn')} icon="construct-outline" onPress={openFeatured} />
+          <View style={s.shareActionRow}>
+            <SecondaryButton
+              small
+              icon="logo-whatsapp"
+              title={t('share_vihar_whatsapp')}
+              onPress={shareFeaturedWhatsApp}
+              style={s.shareActionBtn}
+            />
+            <SecondaryButton
+              small
+              icon="share-social-outline"
+              title={t('share_vihar_link')}
+              onPress={shareFeaturedLink}
+              style={s.shareActionBtn}
+            />
+          </View>
         </View>
       ) : (
         <EmptyState icon="footsteps-outline" title={t('home_empty_title')} />
@@ -776,9 +943,9 @@ export function AdminPeopleScreen({ navigate }) {
   );
 }
 
-export function AdminViharManageScreen({ viharId, navigate, goBack }) {
+export function AdminViharManageScreen({ viharId, justPublished = false, navigate, goBack }) {
   const { indexes, isRegistered } = useAppData();
-  const { currentUser, photoSource } = useAuth();
+  const { currentUser, photoSource: authPhotoSource } = useAuth();
   const {
     registerForVihar,
     withdrawRegistration,
@@ -788,15 +955,29 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
     deleteVihar,
     uploadPhoto,
     removePhoto,
+    completeVihar,
+    photoSource: actionPhotoSource,
+    memberPhotoSource,
+    viharShareUrl,
   } = useAppActions();
+  const photoSource = actionPhotoSource || authPhotoSource;
   const { t, tp, language } = useI18n();
   const { width } = useWindowDimensions();
 
   const [feedback, setFeedback] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [completing, setCompleting] = useState(false);
+  const [statusFeedback, setStatusFeedback] = useState(null);
+  const [showShareBanner, setShowShareBanner] = useState(!!justPublished);
   const [posterOpen, setPosterOpen] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoNote, setPhotoNote] = useState(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const hPad = width < 340 ? 14 : width >= 600 ? 28 : 18;
   const today = todayISO();
@@ -814,6 +995,10 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
   const statusKey = v ? statusKeyOf(v, today) : null;
   const active = statusKey === 'active';
   const ended = statusKey === 'completed';
+  const canMarkDone = Boolean(v && v.status !== 'completed' && !ended);
+  const canReopen = Boolean(
+    v && v.status === 'completed' && v.completedAt && v.endDate && v.endDate >= today,
+  );
   const isOrganiser = !!v?.createdBy && v.createdBy === currentUser?.id;
   const registered = !!(v && currentUser && isRegistered(v.id, currentUser.id));
 
@@ -886,6 +1071,9 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         : 'poster_status_planned';
     const slotInfo = START_SLOTS[v.startSlot] || null;
     return {
+      mode: 'admin',
+      downloaderName: currentUser?.name || '',
+      downloaderCity: currentUser?.city || '',
       title: v.title,
       sadhuName: v.sadhuName || '',
       sadhuCount: v.sadhuCount || 0,
@@ -927,9 +1115,19 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         moreWord: t('poster_more_word'),
         people: t('poster_people_word'),
         nonePresent: t('poster_none_present'),
+        adminReport: t('poster_admin_report'),
+        sevaCompleted: t('poster_seva_completed'),
+        sevaBlessing: t('poster_seva_blessing'),
+        storyQuote: t('poster_story_quote'),
+        joinCta: t('poster_join_cta'),
+        formatFeed: t('poster_format_feed'),
+        formatStory: t('poster_format_story'),
+        modePersonal: t('poster_mode_personal'),
+        modeAdmin: t('poster_mode_admin'),
+        shareStoryBtn: t('poster_share_story_btn'),
       },
     };
-  }, [posterOpen, v, roster, today, indexes, language, t, tp]);
+  }, [posterOpen, v, roster, today, indexes, language, t, tp, currentUser?.name, currentUser?.city]);
 
   const groupPhotoSource = useMemo(
     () => (v?.photoVersion && photoSource ? photoSource(v.id, v.photoVersion) : null),
@@ -940,6 +1138,104 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
     () => (posterOpen && v?.photoVersion && photoSource ? photoSource(v.id, v.photoVersion) : null),
     [posterOpen, v?.id, v?.photoVersion, photoSource],
   );
+
+  const posterAvatarSource = useMemo(
+    () => (
+      posterOpen && currentUser?.avatarVersion && memberPhotoSource
+        ? memberPhotoSource(currentUser.id, currentUser.avatarVersion)
+        : null
+    ),
+    [posterOpen, currentUser?.id, currentUser?.avatarVersion, memberPhotoSource],
+  );
+
+  const dismissShareBanner = useCallback(() => setShowShareBanner(false), []);
+
+  const handleShareLink = useCallback(async () => {
+    if (!v) return;
+    hapticSelection();
+    const { url, message } = buildViharInvite(v, sanghName, viharShareUrl, language, t);
+    try {
+      const res = await shareViharInvite({ vihar: v, sanghName, url, message });
+      if (res && res.ok === false && res.error) {
+        hapticError();
+        Alert.alert(t('share_vihar_invite_title'), res.error);
+      }
+    } catch {
+      hapticError();
+    }
+  }, [v, sanghName, viharShareUrl, language, t]);
+
+  const handleShareWhatsApp = useCallback(async () => {
+    if (!v) return;
+    hapticSelection();
+    const { url, message } = buildViharInvite(v, sanghName, viharShareUrl, language, t);
+    try {
+      const res = await openWhatsAppText(message);
+      if (res && res.ok === false) {
+        await shareViharInvite({ vihar: v, sanghName, url, message });
+      }
+    } catch {
+      try {
+        await shareViharInvite({ vihar: v, sanghName, url, message });
+      } catch {
+        hapticError();
+      }
+    }
+  }, [v, sanghName, viharShareUrl, language, t]);
+
+  const confirmMarkDone = useCallback(() => {
+    if (!v || completing || !completeVihar) return;
+    hapticSelection();
+    Alert.alert(t('mark_vihar_done'), t('mark_vihar_done_confirm'), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('mark_vihar_done'),
+        onPress: async () => {
+          setCompleting(true);
+          setStatusFeedback(null);
+          const result = await completeVihar(v.id, true);
+          if (!mountedRef.current) return;
+          setCompleting(false);
+          if (result?.ok) {
+            hapticSuccess();
+            setStatusFeedback({ ok: true, message: t('mark_vihar_done_success') });
+          } else {
+            hapticError();
+            const msg = result?.error || t('val_publish_failed');
+            setStatusFeedback({ ok: false, error: msg });
+            Alert.alert(t('mark_vihar_done'), msg);
+          }
+        },
+      },
+    ]);
+  }, [v, completing, completeVihar, t]);
+
+  const confirmReopen = useCallback(() => {
+    if (!v || completing || !completeVihar) return;
+    hapticSelection();
+    Alert.alert(t('reopen_vihar'), t('reopen_vihar_confirm'), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('reopen_vihar'),
+        onPress: async () => {
+          setCompleting(true);
+          setStatusFeedback(null);
+          const result = await completeVihar(v.id, false);
+          if (!mountedRef.current) return;
+          setCompleting(false);
+          if (result?.ok) {
+            hapticSuccess();
+            setStatusFeedback(null);
+          } else {
+            hapticError();
+            const msg = result?.error || t('val_publish_failed');
+            setStatusFeedback({ ok: false, error: msg });
+            Alert.alert(t('reopen_vihar'), msg);
+          }
+        },
+      },
+    ]);
+  }, [v, completing, completeVihar, t]);
 
   const openEdit = useCallback(() => {
     if (v) navigate('edit', { vihar: v });
@@ -1160,6 +1456,11 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
 
   const listExtraData = useMemo(() => ({
     feedback,
+    completing,
+    statusFeedback,
+    showShareBanner,
+    canMarkDone,
+    canReopen,
     photoBusy,
     photoNote,
     deleting,
@@ -1172,6 +1473,11 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
     userRole: currentUser?.role,
   }), [
     feedback,
+    completing,
+    statusFeedback,
+    showShareBanner,
+    canMarkDone,
+    canReopen,
     photoBusy,
     photoNote,
     deleting,
@@ -1205,7 +1511,17 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
             todayAttended={todayAttended}
             hasVerifiedSelfAtt={hasVerifiedSelfAtt}
             feedback={feedback}
+            showShareBanner={showShareBanner}
+            onDismissShareBanner={dismissShareBanner}
+            canMarkDone={canMarkDone}
+            canReopen={canReopen}
+            completing={completing}
+            statusFeedback={statusFeedback}
             onEdit={openEdit}
+            onMarkDone={confirmMarkDone}
+            onReopen={confirmReopen}
+            onShareLink={handleShareLink}
+            onShareWhatsApp={handleShareWhatsApp}
             onCheckIn={handleCheckIn}
             onRegister={handleRegister}
             onWithdraw={confirmWithdrawSelf}
@@ -1289,7 +1605,17 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
     todayAttended,
     hasVerifiedSelfAtt,
     feedback,
+    showShareBanner,
+    dismissShareBanner,
+    canMarkDone,
+    canReopen,
+    completing,
+    statusFeedback,
     openEdit,
+    confirmMarkDone,
+    confirmReopen,
+    handleShareLink,
+    handleShareWhatsApp,
     handleCheckIn,
     handleRegister,
     confirmWithdrawSelf,
@@ -1334,12 +1660,16 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         onClose={closePoster}
         poster={posterData}
         photoSource={posterPhotoSource}
+        avatarSource={posterAvatarSource}
+        mode="admin"
+        allowModeSwitch
       />
     </ListPage>
   );
 }
 
-export function AdminShell() {
+export function AdminShell({ pendingViharId, onConsumePendingVihar } = {}) {
+  const { state } = useAppData();
   const [tab, setTab] = useState('dashboard');
   const [draft, setDraft] = useState(0);
   const [stack, setStack] = useState([]);
@@ -1347,6 +1677,16 @@ export function AdminShell() {
 
   const navRef = useRef({ stackLength: 0, tab: 'dashboard' });
   navRef.current = { stackLength: stack.length, tab };
+
+  const hasLoadedVihars = Array.isArray(state?.vihars);
+
+  useEffect(() => {
+    if (!pendingViharId || !hasLoadedVihars) return;
+    setProfileSaved(false);
+    setTab('vihars');
+    setStack([{ name: 'manage', params: { viharId: pendingViharId } }]);
+    onConsumePendingVihar?.();
+  }, [pendingViharId, hasLoadedVihars, onConsumePendingVihar]);
 
   const navigate = useCallback((name, params = {}) => {
     if (ADMIN_TAB_SET.has(name)) {
@@ -1377,7 +1717,7 @@ export function AdminShell() {
   const handlePublished = useCallback(viharId => {
     setDraft(n => n + 1);
     setTab('vihars');
-    setStack([{ name: 'manage', params: { viharId } }]);
+    setStack([{ name: 'manage', params: { viharId, justPublished: true } }]);
   }, []);
 
   const handleProfileSaved = useCallback(() => {
@@ -1440,7 +1780,16 @@ export function AdminShell() {
     const p = current.params || {};
     switch (current.name) {
       case 'edit': return <PublishScreen key={p.vihar?.id} active initial={p.vihar} goBack={goBack} onPublished={goBack} />;
-      case 'manage': return <AdminViharManageScreen key={p.viharId} viharId={p.viharId} navigate={navigate} goBack={goBack} />;
+      case 'manage':
+        return (
+          <AdminViharManageScreen
+            key={p.viharId}
+            viharId={p.viharId}
+            justPublished={!!p.justPublished}
+            navigate={navigate}
+            goBack={goBack}
+          />
+        );
       case 'member': return <MemberScreen key={p.userId} userId={p.userId} goBack={goBack} navigate={navigate} />;
       case 'attendance': return <AttendanceScreen goBack={goBack} navigate={navigate} />;
       case 'notifications': return <NotificationsScreen goBack={goBack} />;
@@ -1548,4 +1897,22 @@ const s = StyleSheet.create({
   error: { fontFamily: FONTS.bold, color: COLORS.red, fontSize: 16, lineHeight: 22 },
   feedbackOk: { fontFamily: FONTS.medium, fontSize: 16, lineHeight: 22, color: COLORS.green, backgroundColor: COLORS.greenBg, padding: 12, borderRadius: 10 },
   photo: { width: '100%', aspectRatio: 4 / 3, borderRadius: 12, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },
+  markDoneBtn: { backgroundColor: COLORS.green },
+  whatsappBtn: { backgroundColor: COLORS.green },
+  shareSection: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 12, marginTop: 4, gap: 10 },
+  shareSectionTitle: { fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: COLORS.ink },
+  shareActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  shareActionBtn: { flexGrow: 1, flexBasis: 150 },
+  publishedBanner: {
+    padding: 18,
+    borderRadius: 12,
+    backgroundColor: COLORS.greenBg,
+    borderWidth: 1.5,
+    borderColor: COLORS.green,
+    gap: 10,
+  },
+  bannerTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  bannerTitleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  bannerTitle: { flex: 1, minWidth: 0, fontFamily: FONTS.display, fontSize: 20, lineHeight: 26, color: COLORS.ink },
+  bannerCloseBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
 });

@@ -74,10 +74,17 @@ export function indiaToday(): string {
 // stays correct against either the pilot server or the D1 Worker.
 export function statusOf(vihar: Vihar, today = indiaToday()): ViharStatus {
   const status = vihar.status?.toLowerCase();
-  if (status === 'active' || status === 'planned' || status === 'completed') return status;
+  if (status === 'completed' || Boolean(vihar.completedAt?.trim())) return 'completed';
+  if (status === 'active' || status === 'planned') return status;
   if (vihar.endDate < today) return 'completed';
   if (vihar.startDate <= today) return 'active';
   return 'planned';
+}
+
+export const viharStatus = statusOf;
+
+export function canReopenVihar(vihar: Vihar, today = indiaToday()): boolean {
+  return Boolean(vihar.completedAt?.trim()) && vihar.endDate >= today;
 }
 
 export function participantCount(

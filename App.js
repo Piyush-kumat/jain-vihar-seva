@@ -1,6 +1,6 @@
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import React, { useCallback, useEffect, useState } from 'react';
-import { BackHandler, StyleSheet, View } from 'react-native';
+import { BackHandler, Linking, StyleSheet, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
@@ -12,7 +12,8 @@ import { Manrope_700Bold } from '@expo-google-fonts/manrope/700Bold';
 import { Mukta_400Regular } from '@expo-google-fonts/mukta/400Regular';
 import { Mukta_700Bold } from '@expo-google-fonts/mukta/700Bold';
 import TabShell from './src/components/TabShell';
-import { AppProvider, useAuth } from './src/store/AppContext';
+import { AppProvider, useAppData, useAuth } from './src/store/AppContext';
+import { parseViharIdFromUrl } from './src/services/media';
 import { COLORS, canAdmin } from './src/theme';
 import { AccountScreen } from './src/screens/AccountScreen';
 import { AdminShell } from './src/screens/AdminAppScreens';
@@ -28,6 +29,7 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 const TABS = [
   { key: 'home', labelKey: 'tab_home', icon: 'home-outline', iconActive: 'home' },
   { key: 'vihars', labelKey: 'tab_vihar', icon: 'map-outline', iconActive: 'map' },
+  { key: 'people', labelKey: 'tab_people', icon: 'people-outline', iconActive: 'people' },
   { key: 'top3', labelKey: 'tab_top3', icon: 'trophy-outline', iconActive: 'trophy' },
   { key: 'profile', labelKey: 'tab_profile', icon: 'person-outline', iconActive: 'person' },
 ];
@@ -43,12 +45,34 @@ const STACK_SCREENS = new Set([
   'editProfile',
 ]);
 
-// Two different apps behind one sign-in: members get Home / Vihar / Top 3 /
-// Profile below; admins never see those tabs — they get the separate admin
-// shell (Dashboard / Vihars / Add / People / Admin) from AdminAppScreens.
+// Two different apps behind one sign-in: members get Home / Vihar / People /
+// Top 3 / Profile below; admins never see those tabs — they get the separate
+// admin shell (Dashboard / Vihars / Add / People / Admin) from AdminAppScreens.
 const Session = React.memo(function Session({ fontsReady }) {
   const { currentUser, loaded } = useAuth();
+  const [pendingViharId, setPendingViharId] = useState(null);
   const ready = fontsReady && loaded;
+
+  const consumePendingVihar = useCallback(() => {
+    setPendingViharId(null);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const handleUrl = (url) => {
+      if (!active || !url) return;
+      const id = parseViharIdFromUrl(url);
+      if (id) setPendingViharId(id);
+    };
+    Linking.getInitialURL()
+      .then(handleUrl)
+      .catch(() => {});
+    const subscription = Linking.addEventListener('url', ({ url }) => handleUrl(url));
+    return () => {
+      active = false;
+      subscription?.remove?.();
+    };
+  }, []);
 
   useEffect(() => {
     if (ready) {
@@ -57,16 +81,39 @@ const Session = React.memo(function Session({ fontsReady }) {
   }, [ready]);
 
   if (!ready) return <View style={styles.boot} />;
-  if (!currentUser) return <AccountScreen />;
+  if (!currentUser) return <AccountScreen hasInviteLink={!!pendingViharId} />;
   return canAdmin(currentUser.role)
-    ? <AdminShell key={currentUser.id} />
-    : <MainApp key={currentUser.id} />;
+    ? (
+      <AdminShell
+        key={currentUser.id}
+        pendingViharId={pendingViharId}
+        onConsumePendingVihar={consumePendingVihar}
+      />
+    )
+    : (
+      <MainApp
+        key={currentUser.id}
+        pendingViharId={pendingViharId}
+        onConsumePendingVihar={consumePendingVihar}
+      />
+    );
 });
 
-const MainApp = React.memo(function MainApp() {
+const MainApp = React.memo(function MainApp({ pendingViharId, onConsumePendingVihar }) {
+  const { state } = useAppData();
   const [tab, setTab] = useState('home');
   const [stack, setStack] = useState([]); // [{name, params}]
   const [profileSaved, setProfileSaved] = useState(false);
+
+  const hasVihars = Array.isArray(state?.vihars);
+
+  useEffect(() => {
+    if (!pendingViharId || !hasVihars) return;
+    setProfileSaved(false);
+    setTab('vihars');
+    setStack([{ name: 'viharDetail', params: { viharId: pendingViharId } }]);
+    onConsumePendingVihar?.();
+  }, [pendingViharId, hasVihars, onConsumePendingVihar]);
 
   const navigate = useCallback((name, params = {}) => {
     if (TAB_KEYS.has(name)) {
@@ -124,6 +171,7 @@ const MainApp = React.memo(function MainApp() {
   const renderTab = useCallback((key) => {
     switch (key) {
       case 'vihars': return <ViharListScreen navigate={navigate} />;
+      case 'people': return <SevaksScreen />;
       case 'top3': return <Top3Screen />;
       case 'profile':
         return (
@@ -140,7 +188,7 @@ const MainApp = React.memo(function MainApp() {
   const renderStack = () => {
     const p = current.params || {};
     switch (current.name) {
-      case 'viharDetail': return <ViharDetailScreen viharId={p.viharId} navigate={navigate} goBack={goBack} />;
+      case 'viharDetail': return <ViharDetailScreen key={p.viharId} viharId={p.viharId} navigate={navigate} goBack={goBack} />;
       case 'attendance': return <AttendanceScreen goBack={goBack} navigate={navigate} />;
       case 'notifications': return <NotificationsScreen goBack={goBack} />;
       case 'saints': return <SaintsScreen goBack={goBack} />;

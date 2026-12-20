@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { viharSchema, type Attendance, type Registration, type User, type Vihar } from '../api/schemas';
+import {
+  saintSchema,
+  userSchema,
+  viharSchema,
+  type Attendance,
+  type Registration,
+  type User,
+  type Vihar,
+} from '../api/schemas';
 import {
   canManageParticipants,
+  canReopenVihar,
   filterVihars,
   formatDates,
   formatSadhuSummary,
@@ -12,6 +21,7 @@ import {
   routeOf,
   statusOf,
   summarize,
+  viharStatus,
 } from './vihars';
 
 const vihar = (overrides: Partial<Vihar> = {}): Vihar => ({
@@ -29,12 +39,71 @@ const vihar = (overrides: Partial<Vihar> = {}): Vihar => ({
 describe('statusOf', () => {
   it('trusts the status supplied by the API', () => {
     expect(statusOf(vihar({ status: 'completed' }), '2026-12-21')).toBe('completed');
+    expect(viharStatus(vihar({ status: 'completed' }), '2026-12-21')).toBe('completed');
+  });
+
+  it('treats a vihar with completedAt as completed even before endDate or with non-completed status', () => {
+    expect(
+      statusOf(
+        vihar({ status: 'active', endDate: '2026-12-22', completedAt: '2026-12-20T09:00:00Z' }),
+        '2026-12-20',
+      ),
+    ).toBe('completed');
+    expect(
+      viharStatus(
+        vihar({ status: 'planned', startDate: '2026-12-25', endDate: '2026-12-27', completedAt: '2026-12-20T09:00:00Z' }),
+        '2026-12-20',
+      ),
+    ).toBe('completed');
+    expect(
+      statusOf(
+        vihar({ status: '', startDate: '2026-12-20', endDate: '2026-12-22', completedAt: '2026-12-20T09:00:00Z' }),
+        '2026-12-20',
+      ),
+    ).toBe('completed');
+  });
+
+  it('ignores null or blank completedAt values', () => {
+    expect(statusOf(vihar({ status: 'active', completedAt: null }), '2026-12-20')).toBe('active');
+    expect(statusOf(vihar({ status: 'planned', completedAt: '   ' }), '2026-12-19')).toBe('planned');
   });
 
   it('falls back to the dates when no known status is supplied', () => {
     expect(statusOf(vihar({ status: '', endDate: '2026-12-19' }), '2026-12-20')).toBe('completed');
     expect(statusOf(vihar({ status: '', startDate: '2026-12-20', endDate: '2026-12-22' }), '2026-12-20')).toBe('active');
     expect(statusOf(vihar({ status: '', startDate: '2026-12-25', endDate: '2026-12-27' }), '2026-12-20')).toBe('planned');
+  });
+});
+
+describe('canReopenVihar', () => {
+  it('returns true only when manually completed on or before endDate', () => {
+    expect(
+      canReopenVihar(
+        vihar({ status: 'completed', endDate: '2026-12-22', completedAt: '2026-12-20T09:00:00Z' }),
+        '2026-12-20',
+      ),
+    ).toBe(true);
+    expect(
+      canReopenVihar(
+        vihar({ status: 'completed', endDate: '2026-12-22', completedAt: '2026-12-22T09:00:00Z' }),
+        '2026-12-22',
+      ),
+    ).toBe(true);
+  });
+
+  it('returns false when endDate has passed or vihar was not manually completed', () => {
+    expect(
+      canReopenVihar(
+        vihar({ status: 'completed', endDate: '2026-12-19', completedAt: '2026-12-19T09:00:00Z' }),
+        '2026-12-20',
+      ),
+    ).toBe(false);
+    expect(
+      canReopenVihar(vihar({ status: 'completed', endDate: '2026-12-22', completedAt: null }), '2026-12-20'),
+    ).toBe(false);
+    expect(
+      canReopenVihar(vihar({ status: 'completed', endDate: '2026-12-22' }), '2026-12-20'),
+    ).toBe(false);
   });
 });
 
@@ -107,9 +176,38 @@ describe('viharSchema', () => {
       sadhuCount: null,
       sadhviName: null,
       sadhviCount: null,
+      completedAt: null,
     });
     expect(parsedNullish.sadhviName).toBeNull();
     expect(parsedNullish.sadhviCount).toBeNull();
+    expect(parsedNullish.completedAt).toBeNull();
+
+    const parsedExtended = viharSchema.parse({
+      id: 'v3',
+      title: 'Completed Yatra',
+      startDate: '2026-12-20',
+      endDate: '2026-12-22',
+      completedAt: '2026-12-20T09:00:00Z',
+      registeredUserIds: ['u1', 'u2'],
+      presentUserIds: ['u1'],
+    });
+    expect(parsedExtended.completedAt).toBe('2026-12-20T09:00:00Z');
+    expect(parsedExtended.registeredUserIds).toEqual(['u1', 'u2']);
+    expect(parsedExtended.presentUserIds).toEqual(['u1']);
+  });
+
+  it('accepts optional avatarVersion on userSchema and category/photoVersion on saintSchema', () => {
+    expect(
+      userSchema.parse({ id: 'u1', name: 'Asha', role: 'Super Admin', avatarVersion: 'v1' }).avatarVersion,
+    ).toBe('v1');
+    expect(userSchema.parse({ id: 'u2', name: 'Rohan', role: 'Sevak' }).avatarVersion).toBeUndefined();
+    expect(
+      saintSchema.parse({ id: 's1', name: 'Muni Ji', category: 'sadhu', photoVersion: 'p1' }),
+    ).toMatchObject({ category: 'sadhu', photoVersion: 'p1' });
+    expect(
+      saintSchema.parse({ id: 's2', name: 'Sadhvi Ji', category: 'sadhvi', photoVersion: null }),
+    ).toMatchObject({ category: 'sadhvi', photoVersion: null });
+    expect(saintSchema.parse({ id: 's3', name: 'Legacy Saint' })).toMatchObject({ id: 's3', name: 'Legacy Saint' });
   });
 });
 

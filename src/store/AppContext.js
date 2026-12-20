@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import * as SecureStore from 'expo-secure-store';
 import { QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { isLanguage, localeFor, translate, translatePlural, translateServerError } from '../i18n';
+import { buildViharShareUrl } from '../services/media';
 import { todayISO } from '../theme';
 import { buildStateIndexes } from './indexes';
 import {
@@ -584,6 +585,35 @@ function AppStoreProvider({ children }) {
     [],
   );
 
+  const memberPhotoSource = useCallback(
+    (userId, version) => {
+      const activeToken = sessionRef.current || token;
+      if (!userId || !version || !activeToken) return null;
+      return {
+        uri: API + '/members/' + encodeURIComponent(userId) + '/photo' + (version ? '?v=' + encodeURIComponent(version) : ''),
+        headers: { Authorization: 'Bearer ' + activeToken },
+      };
+    },
+    [token],
+  );
+
+  const saintPhotoSource = useCallback(
+    (saintId, version) => {
+      const activeToken = sessionRef.current || token;
+      if (!saintId || !version || !activeToken) return null;
+      return {
+        uri: API + '/saints/' + encodeURIComponent(saintId) + '/photo' + (version ? '?v=' + encodeURIComponent(version) : ''),
+        headers: { Authorization: 'Bearer ' + activeToken },
+      };
+    },
+    [token],
+  );
+
+  const viharShareUrl = useCallback(
+    (viharId) => buildViharShareUrl(viharId, API),
+    [],
+  );
+
   const snapshot = stateQuery.data || null;
   const state = snapshot?.state;
   const currentUserId = snapshot?.currentUserId;
@@ -608,7 +638,10 @@ function AppStoreProvider({ children }) {
     apiBase: API,
     authHeaders,
     photoSource,
-  }), [currentUser, currentUserId, loaded, authHeaders, photoSource]);
+    memberPhotoSource,
+    saintPhotoSource,
+    viharShareUrl,
+  }), [currentUser, currentUserId, loaded, authHeaders, photoSource, memberPhotoSource, saintPhotoSource, viharShareUrl]);
 
   // 3. Network context — memoized on offline flag & stable refresh callback
   const networkValue = useMemo(() => ({
@@ -630,9 +663,14 @@ function AppStoreProvider({ children }) {
   const actionsValue = useMemo(() => ({
     signIn: (data, signup) => submit(signup ? '/signup' : '/login', data, { actionKey: 'auth', isAuth: true }),
     updateProfile: (data) => submit('/profile', data, { actionKey: 'profile' }),
+    uploadMyPhoto: (dataUrl) => submit('/me/photo', { dataUrl }, { actionKey: 'me:photo' }),
+    removeMyPhoto: () => submit('/me/photo/remove', {}, { actionKey: 'me:photo' }),
     logout,
     editVihar: (data) => submit('/vihars/edit', data, { actionKey: 'vihar:edit:' + (data?.viharId || '') }),
     deleteVihar: (viharId) => submit('/vihars/delete', { viharId }, { actionKey: 'vihar:delete:' + viharId }),
+    completeVihar: (viharId, completed = true) => submit('/vihars/complete', { viharId, completed }, {
+      actionKey: 'vihar:complete:' + viharId,
+    }),
     uploadPhoto: (viharId, dataUrl) => submit('/vihars/photo', { viharId, dataUrl }, { actionKey: 'vihar:photo:' + viharId }),
     removePhoto: (viharId) => submit('/vihars/photo/remove', { viharId }, { actionKey: 'vihar:photo:' + viharId }),
     createVihar: (data) => submit('/vihars', data, { actionKey: 'vihar:create' }),
@@ -647,7 +685,20 @@ function AppStoreProvider({ children }) {
     removeParticipant: (viharId, userId) => submit('/register/remove', { viharId, userId }, {
       actionKey: 'reg:' + viharId + ':' + userId,
     }),
-    addSaint: (data) => submit('/saints', data, { actionKey: 'saint:add' }),
+    addSaint: (data) => submit('/saints', {
+      name: data?.name,
+      ...(data?.category !== undefined && data?.category !== '' ? { category: data.category } : {}),
+      order: data?.order,
+      city: data?.city,
+      note: data?.note,
+      ...(data?.dataUrl ? { dataUrl: data.dataUrl } : {}),
+    }, { actionKey: 'saint:add' }),
+    uploadSaintPhoto: (saintId, dataUrl) => submit('/saints/photo', { saintId, dataUrl }, {
+      actionKey: 'saint:photo:' + saintId,
+    }),
+    removeSaintPhoto: (saintId) => submit('/saints/photo/remove', { saintId }, {
+      actionKey: 'saint:photo:' + saintId,
+    }),
     setPresent: (viharId, userId, present) => submit('/attendance/admin', { viharId, userId, present }, {
       actionKey: 'att:' + viharId + ':' + userId,
       optimisticPatch: (snap) => patchSetPresent(snap, viharId, userId, present),
@@ -656,7 +707,10 @@ function AppStoreProvider({ children }) {
       actionKey: 'att:' + viharId,
       optimisticPatch: (snap) => patchMarkAttendance(snap, viharId),
     }),
-  }), [submit, logout]);
+    memberPhotoSource,
+    saintPhotoSource,
+    viharShareUrl,
+  }), [submit, logout, memberPhotoSource, saintPhotoSource, viharShareUrl]);
 
   return (
     <I18nContext.Provider value={i18nValue}>

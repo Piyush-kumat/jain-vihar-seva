@@ -46,7 +46,11 @@ test('Publishing, visibility, identity and registration survive a restart', asyn
   await call('login', null, { ...profile, pin: '000000' }, 403);
   const findMember = result => result.state.users.find(u => u.id === user.currentUserId);
   assert.equal(findMember(user).role, 'Vihar Sevak');
-  assert.equal(findMember(other).mobile, undefined);
+  assert.equal(findMember(other).mobile, profile.mobile);
+  assert.equal(findMember(other).city, profile.city);
+  assert.equal(findMember(other).avatarVersion, null);
+  assert.equal(findMember(other).state, undefined);
+  assert.equal(findMember(other).joinedAt, undefined);
   assert.equal(findMember(other).lastSignIn, undefined);
   assert.equal(findMember(await call('state', admin.token)).mobile, profile.mobile);
   const date = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
@@ -374,14 +378,16 @@ test('Admins can add approved saints with optional details', async t => {
   assert.ok(full.id);
   assert.equal(full.state.saints.length, 1);
   assert.deepEqual(full.state.saints[0], {
-    id: full.id, name: 'Acharya Shri', order: 'Muni', city: 'Pune', note: 'Visiting this week', status: 'approved',
+    id: full.id, name: 'Acharya Shri', category: 'sadhu', order: 'Muni', city: 'Pune',
+    note: 'Visiting this week', status: 'approved', photoVersion: null,
   });
 
-  const minimal = await call('saints', admin.token, { name: 'Guruji' });
+  const minimal = await call('saints', admin.token, { name: 'Guruji', category: 'Sadhvi' });
   assert.ok(minimal.id);
   assert.notEqual(minimal.id, full.id);
   assert.deepEqual(minimal.state.saints[1], {
-    id: minimal.id, name: 'Guruji', order: '', city: '', note: '', status: 'approved',
+    id: minimal.id, name: 'Guruji', category: 'sadhvi', order: '', city: '', note: '',
+    status: 'approved', photoVersion: null,
   });
   const fromMember = await call('state', member.token);
   assert.deepEqual(fromMember.state.saints.map(s => s.id), [full.id, minimal.id]);
@@ -730,4 +736,160 @@ test('Vihar Sadhu / Sadhvi details and start session slot validate, edit and sur
   assert.equal(persistedLegacy.sadhviName, '');
   assert.equal(persistedLegacy.sadhviCount, null);
   assert.equal(persistedLegacy.startSlot, '');
+});
+
+test('Pilot server parity: avatars, saint photos, Vihar completion, registered/present IDs, assetlinks & /v/:id', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vrhub-community-'));
+  let server;
+  async function start() {
+    server = createApi(dir);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  }
+  const stop = () => new Promise(resolve => server.close(resolve));
+  await start();
+  t.after(async () => {
+    if (server?.listening) await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const baseUrl = () => 'http://127.0.0.1:' + server.address().port;
+  async function call(path, token, data, status = 200, method) {
+    const m = method || (data !== undefined ? 'POST' : 'GET');
+    const response = await fetch(baseUrl() + '/' + path, {
+      method: m,
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: data !== undefined ? JSON.stringify(data) : undefined,
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, `${m} ${path} ${result.error || ''}`);
+    return result;
+  }
+
+  const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
+  const admin = await call('login', null, { mobile, pin });
+  const m1 = await call('signup', null, { name: 'Sevak Alpha', mobile: '8000000901', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
+  const m2 = await call('signup', null, { name: 'Sevak Beta', mobile: '8000000902', pin: 'sample123', city: 'Surat', state: 'Gujarat' });
+
+  // 1. User avatars (POST/PUT/GET/304/DELETE/remove + restart persistence)
+  const avatarBytes = Uint8Array.from(Buffer.alloc(512, 0x5A));
+  const avatarUrl = 'data:image/png;base64,' + Buffer.from(avatarBytes).toString('base64');
+  const avatarBytes2 = Uint8Array.from(Buffer.alloc(600, 0xA5));
+  const avatarUrl2 = 'data:image/webp;base64,' + Buffer.from(avatarBytes2).toString('base64');
+
+  const up1 = await call('me/photo', m1.token, { dataUrl: avatarUrl });
+  const av1 = up1.state.users.find(u => u.id === m1.currentUserId).avatarVersion;
+  assert.ok(av1);
+
+  const fetchAv = await fetch(baseUrl() + `/members/${m1.currentUserId}/photo?v=${encodeURIComponent(av1)}`, {
+    headers: { Authorization: 'Bearer ' + m2.token },
+  });
+  assert.equal(fetchAv.status, 200);
+  assert.equal(fetchAv.headers.get('content-type'), 'image/png');
+  assert.equal(fetchAv.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  assert.deepEqual(new Uint8Array(await fetchAv.arrayBuffer()), avatarBytes);
+
+  const hit304 = await fetch(baseUrl() + `/members/${m1.currentUserId}/photo`, {
+    headers: { Authorization: 'Bearer ' + m2.token, 'If-None-Match': `"${av1}"` },
+  });
+  assert.equal(hit304.status, 304);
+
+  // Replace via PUT /me/photo and verify persistence across restart
+  await call('me/photo', m1.token, { dataUrl: avatarUrl2 }, 200, 'PUT');
+  await stop();
+  await start();
+  const afterRestartAv = await fetch(baseUrl() + '/me/photo', {
+    headers: { Authorization: 'Bearer ' + m1.token },
+  });
+  assert.equal(afterRestartAv.status, 200);
+  assert.equal(afterRestartAv.headers.get('content-type'), 'image/webp');
+  assert.deepEqual(new Uint8Array(await afterRestartAv.arrayBuffer()), avatarBytes2);
+
+  // Remove via DELETE /me/photo
+  const delAv = await call('me/photo', m1.token, undefined, 200, 'DELETE');
+  assert.equal(delAv.state.users.find(u => u.id === m1.currentUserId).avatarVersion, null);
+  const missingAv = await fetch(baseUrl() + '/me/photo', { headers: { Authorization: 'Bearer ' + m1.token } });
+  assert.equal(missingAv.status, 404);
+
+  // 2. Saint category + saint photo upload/fetch/304/remove
+  const saintImg = Uint8Array.from(Buffer.alloc(512, 0x33));
+  const saintDataUrl = 'data:image/jpeg;base64,' + Buffer.from(saintImg).toString('base64');
+  await call('saints', admin.token, { name: 'Bad', category: 'unknown' }, 400);
+  const createdSaint = await call('saints', admin.token, {
+    name: 'Sadhvi Shri C', category: 'sadhvi', city: 'Pune', dataUrl: saintDataUrl,
+  });
+  const sRow = createdSaint.state.saints.find(s => s.id === createdSaint.id);
+  assert.equal(sRow.category, 'sadhvi');
+  assert.ok(sRow.photoVersion);
+
+  const sPhoto = await fetch(baseUrl() + `/saints/${createdSaint.id}/photo`, {
+    headers: { Authorization: 'Bearer ' + m1.token },
+  });
+  assert.equal(sPhoto.status, 200);
+  assert.equal(sPhoto.headers.get('content-type'), 'image/jpeg');
+  assert.deepEqual(new Uint8Array(await sPhoto.arrayBuffer()), saintImg);
+  const sPhoto304 = await fetch(baseUrl() + `/saints/${createdSaint.id}/photo`, {
+    headers: { Authorization: 'Bearer ' + m1.token, 'If-None-Match': `"${sRow.photoVersion}"` },
+  });
+  assert.equal(sPhoto304.status, 304);
+
+  await call('saints/photo', m1.token, { saintId: createdSaint.id, dataUrl: saintDataUrl }, 403);
+  await call('saints/photo/remove', admin.token, { saintId: createdSaint.id });
+  const sPhotoRemoved = await fetch(baseUrl() + `/saints/${createdSaint.id}/photo`, {
+    headers: { Authorization: 'Bearer ' + m1.token },
+  });
+  assert.equal(sPhotoRemoved.status, 404);
+
+  // 3. Vihar completion, guards, registeredUserIds & presentUserIds
+  const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
+  const v = await call('vihars', admin.token, {
+    title: 'Community <Walk>',
+    startCity: 'Pune',
+    startDate: today,
+    endDate: today,
+    sanghId: 'SANGH001',
+    startSlot: 'morning',
+    sadhuName: 'Muni Shri',
+    sadhuCount: 2,
+    schedule: 'SECRET_SCHED',
+    routeSegments: [{ to: 'Temple', km: 3 }],
+  });
+  await call('register', m1.token, { viharId: v.id });
+  await call('attendance/admin', admin.token, { viharId: v.id, userId: m1.currentUserId, present: true });
+  const m2State = await call('state', m2.token);
+  const vFromM2 = m2State.state.vihars.find(row => row.id === v.id);
+  assert.deepEqual([...vFromM2.registeredUserIds].sort(), [admin.currentUserId, m1.currentUserId].sort());
+  assert.deepEqual(vFromM2.presentUserIds, [m1.currentUserId]);
+
+  await call('vihars/complete', m1.token, { viharId: v.id }, 403);
+  const completed = await call('vihars/complete', admin.token, { viharId: v.id });
+  assert.equal(completed.state.vihars.find(row => row.id === v.id).status, 'completed');
+  assert.ok(completed.state.vihars.find(row => row.id === v.id).completedAt);
+  await call('register', m2.token, { viharId: v.id }, 400);
+  await call('attendance', admin.token, { viharId: v.id }, 400);
+
+  const reopened = await call('vihars/complete', admin.token, { viharId: v.id, completed: false });
+  assert.equal(reopened.state.vihars.find(row => row.id === v.id).status, 'active');
+  assert.equal(reopened.state.vihars.find(row => row.id === v.id).completedAt, null);
+  await call('register', m2.token, { viharId: v.id });
+
+  // 4. Public /.well-known/assetlinks.json & /v/:id
+  const al = await fetch(baseUrl() + '/.well-known/assetlinks.json');
+  assert.equal(al.status, 200);
+  const alJson = await al.json();
+  assert.equal(alJson[0].target.package_name, 'com.piyushkumat.jainviharseva');
+  assert.deepEqual(alJson[0].target.sha256_cert_fingerprints, [
+    'F4:29:F0:0C:AC:86:E2:47:A3:F6:76:B7:1B:D1:A8:62:D4:63:C6:1C:FF:15:32:CE:DB:3E:A6:8B:11:D9:9F:E6',
+  ]);
+
+  const pub = await fetch(baseUrl() + `/v/${encodeURIComponent(v.id)}`);
+  assert.equal(pub.status, 200);
+  const pubHtml = await pub.text();
+  assert.ok(pubHtml.includes('property="og:title"'));
+  assert.ok(pubHtml.includes('Community &lt;Walk&gt;'));
+  assert.equal(pubHtml.includes('SECRET_SCHED'), false);
+  assert.equal(pubHtml.includes(mobile), false);
+  assert.ok(pubHtml.includes(`intent://vihar/${encodeURIComponent(v.id)}#Intent;scheme=jainviharseva;package=com.piyushkumat.jainviharseva;end`));
+  assert.ok(pubHtml.includes('https://github.com/Piyush-kumat/jain-vihar-seva/releases/latest'));
+
+  const notFound = await fetch(baseUrl() + '/v/does-not-exist');
+  assert.equal(notFound.status, 404);
 });

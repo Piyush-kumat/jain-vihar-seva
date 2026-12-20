@@ -3,7 +3,14 @@
 // and pre-filtered collections, computed once per snapshot reference.
 
 const EMPTY_ARRAY = Object.freeze([]);
-const SADHVI_NAME_RE = /sadhvi|साध्वी/i;
+const SADHVI_NAME_RE = /sadh[vw]i|mahasati|aryika|साध्वी|महासती|आर्यिका/i;
+
+function isSadhviSaint(saint) {
+  const category = typeof saint?.category === 'string' ? saint.category.trim().toLowerCase() : '';
+  if (category === 'sadhvi') return true;
+  if (category === 'sadhu') return false;
+  return SADHVI_NAME_RE.test(String(saint?.name || ''));
+}
 
 export const EMPTY_INDEXES = Object.freeze({
   usersById: new Map(),
@@ -103,7 +110,7 @@ export function buildStateIndexes(state) {
       approvedSaints.push(st);
       const name = String(st.name || '').trim();
       if (name) {
-        if (SADHVI_NAME_RE.test(name)) approvedSadhviSaints.push(st);
+        if (isSadhviSaint(st)) approvedSadhviSaints.push(st);
         else approvedSadhuSaints.push(st);
       }
     }

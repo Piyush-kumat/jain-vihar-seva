@@ -1,12 +1,12 @@
 import { check } from '../rules.mjs';
 
 /**
- * POST-only streaming UTF-8 byte-limit + JSON body parser.
+ * POST/PUT streaming UTF-8 byte-limit + JSON body parser.
  * Checks Content-Length fast-path and streams chunks so oversized bodies abort early.
  * Intentionally does NOT require Content-Type: application/json.
  */
 export const jsonBody = (maxBytes = 64_000) => async (c, next) => {
-  if (c.req.method !== 'POST') return next();
+  if (c.req.method !== 'POST' && c.req.method !== 'PUT') return next();
 
   const contentLength = c.req.header('content-length');
   if (contentLength !== undefined) {

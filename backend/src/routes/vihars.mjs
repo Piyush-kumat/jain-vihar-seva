@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { makeSql, snapshotResponse } from '../db.mjs';
-import { check, field, fieldId, optionalText, viharData } from '../rules.mjs';
+import { check, field, fieldId, optionalText, trimId, viharData } from '../rules.mjs';
+import { parseImageDataUrl, validateSaintCategory } from '../community-shared.mjs';
 import { requireAdmin, requireAuth, requireSuperAdmin } from '../middleware/auth.mjs';
 import { jsonBody } from '../middleware/body.mjs';
 import { measure } from '../middleware/timing.mjs';
@@ -154,6 +155,67 @@ viharRoutes.post(
   },
 );
 
+async function handleViharComplete(c) {
+  const actor = c.get('actor');
+  const body = c.get('body');
+  const today = c.get('today');
+  const db = c.env.DB;
+  const sql = makeSql(db);
+
+  const paramId = c.req.param('id');
+  const id = trimId(paramId !== undefined ? paramId : body.viharId, 'Choose a Vihar.');
+  const completed = body.completed === undefined ? true : body.completed;
+  check(typeof completed === 'boolean', 'Choose whether to mark this Vihar completed.');
+
+  const existing = await measure(c, 'db', () =>
+    sql(
+      "SELECT id, start_date, end_date, status, completed_at FROM vihars WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled'",
+      id,
+    ).first(),
+  );
+  check(existing, 'Vihar not found.', 404);
+
+  const nowIso = new Date().toISOString();
+  if (completed !== false) {
+    await measure(c, 'db', () =>
+      sql(
+        "UPDATE vihars SET status = 'completed', completed_at = ?, completed_by = ?, updated_at = ? WHERE id = ?",
+        nowIso,
+        actor.id,
+        nowIso,
+        id,
+      ).run(),
+    );
+  } else {
+    check(existing.end_date >= today, 'Cannot reopen a Vihar whose end date has passed.');
+    await measure(c, 'db', () =>
+      sql(
+        "UPDATE vihars SET status = 'active', completed_at = NULL, completed_by = NULL, updated_at = ? WHERE id = ?",
+        nowIso,
+        id,
+      ).run(),
+    );
+  }
+
+  return snapshotResponse(c, actor, { id });
+}
+
+viharRoutes.post(
+  '/vihars/complete',
+  requireAuth,
+  requireAdmin('Only admins can mark a Vihar completed.'),
+  jsonBody(),
+  handleViharComplete,
+);
+
+viharRoutes.post(
+  '/vihars/:id/complete',
+  requireAuth,
+  requireAdmin('Only admins can mark a Vihar completed.'),
+  jsonBody(),
+  handleViharComplete,
+);
+
 viharRoutes.post(
   '/vihars/photo',
   requireAuth,
@@ -171,20 +233,8 @@ viharRoutes.post(
     );
     check(existing, 'Vihar not found.', 404);
 
-    const match = /^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(
-      String(body.dataUrl || ''),
-    );
-    check(match, 'Choose a JPEG, PNG or WebP photo.');
-    const mime = match[1] === 'jpg' ? 'image/jpeg' : 'image/' + match[1];
-    let bytes;
-    try {
-      bytes = Uint8Array.from(atob(match[2]), ch => ch.charCodeAt(0));
-    } catch {
-      check(false, 'Choose a valid photo.');
-    }
-    check(bytes.length > 1024, 'Choose a valid photo.');
     // Keep each row under D1's value ceiling; the app downscales before upload.
-    check(bytes.length <= 850000, 'That photo is too large. Try a smaller one.', 413);
+    const { mime, bytes } = parseImageDataUrl(body.dataUrl, 850_000, 1025);
 
     await measure(c, 'db', () =>
       sql(
@@ -229,7 +279,7 @@ viharRoutes.post(
   '/saints',
   requireAuth,
   requireAdmin('Only admins can add saints.'),
-  jsonBody(),
+  jsonBody(1_500_000),
   async c => {
     const actor = c.get('actor');
     const body = c.get('body');
@@ -237,21 +287,50 @@ viharRoutes.post(
     const sql = makeSql(db);
 
     const name = field(body.name, 'the saint name', 150);
+    const category = validateSaintCategory(body.category);
     const order = optionalText(body.order, 'the order', 100);
     const city = optionalText(body.city, 'the city', 100);
     const note = optionalText(body.note, 'the note', 1500);
+    const hasPhoto = body.dataUrl !== undefined && body.dataUrl !== null && body.dataUrl !== '';
+    const photo = hasPhoto ? parseImageDataUrl(body.dataUrl, 850_000, 256) : null;
     const id = uuid();
 
-    await measure(c, 'db', () =>
-      sql(
-        "INSERT INTO saints(id,name,order_name,city,note,status) VALUES(?,?,?,?,?,'approved')",
-        id,
-        name,
-        order,
-        city,
-        note,
-      ).run(),
-    );
+    if (photo) {
+      const nowIso = new Date().toISOString();
+      await measure(c, 'db', () =>
+        db.batch([
+          sql(
+            "INSERT INTO saints(id,name,category,order_name,city,note,status) VALUES(?,?,?,?,?,?,'approved')",
+            id,
+            name,
+            category,
+            order,
+            city,
+            note,
+          ),
+          sql(
+            'INSERT INTO saint_photos(saint_id,mime,bytes,uploaded_by,uploaded_at) VALUES(?,?,?,?,?)',
+            id,
+            photo.mime,
+            photo.bytes,
+            actor.id,
+            nowIso,
+          ),
+        ]),
+      );
+    } else {
+      await measure(c, 'db', () =>
+        sql(
+          "INSERT INTO saints(id,name,category,order_name,city,note,status) VALUES(?,?,?,?,?,?,'approved')",
+          id,
+          name,
+          category,
+          order,
+          city,
+          note,
+        ).run(),
+      );
+    }
 
     return snapshotResponse(c, actor, { id });
   },

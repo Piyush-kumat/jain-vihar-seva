@@ -1,5 +1,13 @@
 import { regionSet } from '../src/data/regions.mjs';
 import { day, check, field, viharData } from '../backend/src/rules.mjs';
+import { matchesIfNoneMatch } from '../backend/src/db.mjs';
+import {
+  ASSET_LINKS,
+  parseImageDataUrl,
+  renderNotFoundViharHtml,
+  renderPublicViharHtml,
+  validateSaintCategory,
+} from '../backend/src/community-shared.mjs';
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
@@ -144,32 +152,77 @@ export function createApi(directory) {
       return baseSnapshot;
     }
     const { users, vihars, registrations, attendance, announcements, sanghs, saints } = db.state;
+    const userPhotos = db.userPhotos || {};
+    const saintPhotos = db.saintPhotos || {};
+    const approvedUserIds = new Set();
+    const allUsers = [];
+    const approvedPublicUsers = [];
+    for (const u of users) {
+      const enriched = { ...u, avatarVersion: userPhotos[u.id]?.uploadedAt || null };
+      allUsers.push(enriched);
+      if (u.status === 'approved') {
+        approvedUserIds.add(u.id);
+        const { id, name, city, mobile, role, status, avatarVersion } = enriched;
+        approvedPublicUsers.push({ id, name, city, mobile, role, status, avatarVersion });
+      }
+    }
+    const regByVihar = new Map();
+    for (const r of registrations) {
+      if (!approvedUserIds.has(r.userId)) continue;
+      let list = regByVihar.get(r.viharId);
+      if (!list) {
+        list = [];
+        regByVihar.set(r.viharId, list);
+      }
+      list.push(r.userId);
+    }
+    const presentByVihar = new Map();
+    for (const a of attendance) {
+      if (a.verified !== true || !approvedUserIds.has(a.userId)) continue;
+      let set = presentByVihar.get(a.viharId);
+      if (!set) {
+        set = new Set();
+        presentByVihar.set(a.viharId, set);
+      }
+      set.add(a.userId);
+    }
     const approvedVihars = [];
     const visible = new Set();
     for (const v of vihars) {
-      if (v.approvalStatus === 'approved') {
+      if (v.approvalStatus === 'approved' && v.status !== 'cancelled') {
         visible.add(v.id);
+        const completedAt = v.completedAt || null;
+        const computedStatus =
+          v.status === 'completed' || completedAt
+            ? 'completed'
+            : v.endDate < todayStr
+              ? 'completed'
+              : v.startDate <= todayStr
+                ? 'active'
+                : 'planned';
         approvedVihars.push({
           ...v,
-          status: v.endDate < todayStr ? 'completed' : v.startDate <= todayStr ? 'active' : 'planned',
+          status: computedStatus,
+          completedAt,
+          completedBy: v.completedBy || null,
+          registeredUserIds: regByVihar.get(v.id) || [],
+          presentUserIds: Array.from(presentByVihar.get(v.id) || []),
         });
       }
     }
-    const approvedPublicUsers = [];
-    for (const u of users) {
-      if (u.status === 'approved') {
-        const { id, name, city, role, status } = u;
-        approvedPublicUsers.push({ id, name, city, role, status });
-      }
-    }
+    const enrichedSaints = saints.map(s => ({
+      ...s,
+      category: s.category || 'sadhu',
+      photoVersion: saintPhotos[s.id]?.uploadedAt || null,
+    }));
     baseSnapshot = {
-      allUsers: users,
+      allUsers,
       approvedPublicUsers,
       vihars: approvedVihars,
       registrations: registrations.filter(r => visible.has(r.viharId)),
       attendance: attendance.filter(a => visible.has(a.viharId)),
       announcements,
-      saints,
+      saints: enrichedSaints,
       sanghs: sanghs.filter(s => s.status === 'approved'),
     };
     baseSnapshotRev = revision;
@@ -179,8 +232,12 @@ export function createApi(directory) {
   function snapshot(user, todayStr = day()) {
     const base = getBaseSnapshot(todayStr);
     const admin = canAdmin(user.role);
+    const selfWithAvatar = {
+      ...user,
+      avatarVersion: (db.userPhotos || {})[user.id]?.uploadedAt || null,
+    };
     return { currentUserId: user.id, state: {
-      users: admin ? base.allUsers : base.approvedPublicUsers.map(u => (u.id === user.id ? user : u)),
+      users: admin ? base.allUsers : base.approvedPublicUsers.map(u => (u.id === user.id ? selfWithAvatar : u)),
       vihars: base.vihars,
       registrations: base.registrations,
       attendance: base.attendance,
@@ -190,10 +247,92 @@ export function createApi(directory) {
     }};
   }
 
-  function handle(req, body, res) {
-    const route = req.method + ' ' + req.url;
+  function servePilotPhoto(photo, notFoundMsg, url, req, res) {
+    check(photo && photo.base64, notFoundMsg, 404);
+    const cacheControl = url.searchParams.get('v')
+      ? 'private, max-age=604800, immutable'
+      : 'private, no-cache';
+    const etag = '"' + photo.uploadedAt + '"';
+    res.setHeader('Cache-Control', cacheControl);
+    res.setHeader('ETag', etag);
+    res.setHeader('Vary', 'Authorization');
+    if (matchesIfNoneMatch(req.headers['if-none-match'], etag)) {
+      res.statusCode = 304;
+      return { __raw: true, body: null };
+    }
+    const buf = Buffer.from(photo.base64, 'base64');
+    check(buf.length > 0, notFoundMsg, 404);
+    res.setHeader('Content-Type', photo.mime);
+    res.setHeader('Content-Disposition', 'inline');
+    return { __raw: true, body: buf };
+  }
+
+  function handle(req, url, body, res) {
+    const pathname = url.pathname;
+    const route = req.method + ' ' + pathname;
+
+    // Public routes (no authentication required)
+    if (route === 'GET /.well-known/assetlinks.json') {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return ASSET_LINKS;
+    }
+    const publicViharMatch = req.method === 'GET' ? /^\/v\/([^/]+)$/.exec(pathname) : null;
+    if (publicViharMatch) {
+      let viharId = '';
+      try {
+        viharId = decodeURIComponent(publicViharMatch[1]).trim();
+      } catch {
+        viharId = '';
+      }
+      const todayStr = day();
+      const v =
+        viharId && viharId.length <= 100
+          ? db.state.vihars.find(
+              row => row.id === viharId && row.approvalStatus === 'approved' && row.status !== 'cancelled',
+            )
+          : null;
+      if (!v) {
+        res.statusCode = 404;
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        return { __raw: true, body: renderNotFoundViharHtml() };
+      }
+      const completedAt = v.completedAt || null;
+      const computedStatus =
+        v.status === 'completed' || completedAt
+          ? 'completed'
+          : v.endDate < todayStr
+            ? 'completed'
+            : v.startDate <= todayStr
+              ? 'active'
+              : 'planned';
+      const sangh = db.state.sanghs.find(s => s.id === v.sanghId);
+      const summary = {
+        id: v.id,
+        title: v.title,
+        startCity: v.startCity,
+        destination: v.destination,
+        startDate: v.startDate,
+        endDate: v.endDate,
+        distanceKm: v.distanceKm,
+        sadhuName: v.sadhuName || '',
+        sadhuCount: v.sadhuCount ?? null,
+        sadhviName: v.sadhviName || '',
+        sadhviCount: v.sadhviCount ?? null,
+        startSlot: v.startSlot || '',
+        status: computedStatus,
+        completedAt,
+        sanghName: sangh?.name || '',
+      };
+      const proto = req.headers['x-forwarded-proto'] || 'http';
+      const origin = req.headers.host ? `${proto}://${req.headers.host}` : 'http://127.0.0.1';
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return { __raw: true, body: renderPublicViharHtml(summary, origin) };
+    }
+
     const now = Date.now();
-    const key = digest((req.headers.authorization || '').replace(/^Bearer /, ''));
+    const key = digest((req.headers.authorization || '').replace(/^Bearer /i, ''));
     const session = db.sessions[key];
     const actor = session?.expires > now && profiles.get(session.userId);
     const auth = route === 'POST /login' || route === 'POST /signup';
@@ -202,11 +341,36 @@ export function createApi(directory) {
       const todayStr = day();
       const tag = '"' + revision + '-' + actor.id + '-' + todayStr + '"';
       res.setHeader('ETag', tag);
-      if (req.headers['if-none-match'] === tag) {
+      if (matchesIfNoneMatch(req.headers['if-none-match'], tag)) {
         res.statusCode = 304;
         return;
       }
       return snapshot(actor, todayStr);
+    }
+    if (route === 'GET /me/photo') {
+      return servePilotPhoto((db.userPhotos || {})[actor.id], 'No profile photo.', url, req, res);
+    }
+    const memberPhotoMatch = req.method === 'GET' ? /^\/members\/([^/]+)\/photo$/.exec(pathname) : null;
+    if (memberPhotoMatch) {
+      let memberId = '';
+      try {
+        memberId = decodeURIComponent(memberPhotoMatch[1]);
+      } catch {
+        check(false, 'Choose a member.');
+      }
+      memberId = trimId(memberId, 'Choose a member.');
+      return servePilotPhoto((db.userPhotos || {})[memberId], 'No profile photo.', url, req, res);
+    }
+    const saintPhotoMatch = req.method === 'GET' ? /^\/saints\/([^/]+)\/photo$/.exec(pathname) : null;
+    if (saintPhotoMatch) {
+      let saintId = '';
+      try {
+        saintId = decodeURIComponent(saintPhotoMatch[1]);
+      } catch {
+        check(false, 'Choose a saint.');
+      }
+      saintId = trimId(saintId, 'Choose a saint.');
+      return servePilotPhoto((db.saintPhotos || {})[saintId], 'No photo for this saint.', url, req, res);
     }
     // Copy only collections changed by this request. Publish after the atomic save.
     const state = { ...db.state };
@@ -289,6 +453,21 @@ export function createApi(directory) {
         }
       }
       id = actor.id;
+    } else if (route === 'POST /me/photo' || route === 'PUT /me/photo') {
+      const { mime, bytes } = parseImageDataUrl(body.dataUrl, 512_000, 256);
+      next.userPhotos = {
+        ...(db.userPhotos || {}),
+        [actor.id]: {
+          mime,
+          base64: Buffer.from(bytes).toString('base64'),
+          uploadedAt: new Date().toISOString(),
+        },
+      };
+      id = actor.id;
+    } else if (route === 'POST /me/photo/remove' || route === 'DELETE /me/photo') {
+      next.userPhotos = { ...(db.userPhotos || {}) };
+      delete next.userPhotos[actor.id];
+      id = actor.id;
     } else if (route === 'POST /vihars' || route === 'POST /vihars/edit') {
       check(canAdmin(actor.role), 'Only admins can publish Vihars.', 403);
       const data = viharData(body, state.sanghs, route === 'POST /vihars/edit');
@@ -308,6 +487,43 @@ export function createApi(directory) {
         // appear in the roster and can check in without registering.
         state.registrations.push({ id: randomUUID(), userId: actor.id, viharId: id, createdAt: day() });
       }
+    } else if (
+      route === 'POST /vihars/complete' ||
+      (req.method === 'POST' && /^\/vihars\/([^/]+)\/complete$/.test(pathname))
+    ) {
+      check(canAdmin(actor.role), 'Only admins can mark a Vihar completed.', 403);
+      const paramMatch = /^\/vihars\/([^/]+)\/complete$/.exec(pathname);
+      let rawId = body.viharId;
+      if (paramMatch) {
+        try {
+          rawId = decodeURIComponent(paramMatch[1]);
+        } catch {
+          check(false, 'Choose a Vihar.');
+        }
+      }
+      const viharId = trimId(rawId, 'Choose a Vihar.');
+      const completed = body.completed === undefined ? true : body.completed;
+      check(typeof completed === 'boolean', 'Choose whether to mark this Vihar completed.');
+      const v = state.vihars.find(
+        row => row.id === viharId && row.approvalStatus === 'approved' && row.status !== 'cancelled',
+      );
+      check(v, 'Vihar not found.', 404);
+      if (completed !== false) {
+        const nowIso = new Date().toISOString();
+        state.vihars = state.vihars.map(row =>
+          row.id === v.id
+            ? { ...row, status: 'completed', completedAt: nowIso, completedBy: actor.id }
+            : row,
+        );
+      } else {
+        check(v.endDate >= day(), 'Cannot reopen a Vihar whose end date has passed.');
+        state.vihars = state.vihars.map(row =>
+          row.id === v.id
+            ? { ...row, status: 'active', completedAt: null, completedBy: null }
+            : row,
+        );
+      }
+      id = v.id;
     } else if (route === 'POST /vihars/delete') {
       check(actor.role === ROLES.SUPER_ADMIN, 'Only super admins can delete Vihars.', 403);
       check(typeof body.viharId === 'string' && body.viharId.length <= 100, 'Choose a Vihar.');
@@ -323,9 +539,12 @@ export function createApi(directory) {
       check(typeof userId === 'string' && userId.trim() && userId.length <= 100, 'Choose a member.');
       check(typeof present === 'boolean', 'Choose whether the member is present.');
       const date = day();
-      const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved');
+      const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved' && v.status !== 'cancelled');
       check(v, 'Vihar not found.', 404);
-      check(v.startDate <= date && v.endDate >= date, 'Attendance can only be marked during an active Vihar.');
+      check(
+        v.status !== 'completed' && !v.completedAt && v.startDate <= date && v.endDate >= date,
+        'Attendance can only be marked during an active Vihar.',
+      );
       const found = profiles.get(userId);
       const member = found?.status === 'approved' ? found : null;
       check(member, 'Member not found.', 404);
@@ -352,21 +571,71 @@ export function createApi(directory) {
     } else if (route === 'POST /saints') {
       check(canAdmin(actor.role), 'Only admins can add saints.', 403);
       const name = field(body.name, 'the saint name', 150);
+      const category = validateSaintCategory(body.category);
       const optional = (value, label, max = 150) => {
         if (value === undefined || value === null) return '';
         check(typeof value === 'string' && value.length <= max, 'Check ' + label + '.');
         return value.trim();
       };
-      const saint = { id: randomUUID(), name,
+      const hasPhoto = body.dataUrl !== undefined && body.dataUrl !== null && body.dataUrl !== '';
+      const photo = hasPhoto ? parseImageDataUrl(body.dataUrl, 850_000, 256) : null;
+      const saint = {
+        id: randomUUID(),
+        name,
+        category,
         order: optional(body.order, 'the order'),
         city: optional(body.city, 'the city'),
         note: optional(body.note, 'the note', 500),
-        status: 'approved' };
+        status: 'approved',
+      };
       state.saints = [...state.saints, saint];
+      if (photo) {
+        next.saintPhotos = {
+          ...(db.saintPhotos || {}),
+          [saint.id]: {
+            mime: photo.mime,
+            base64: Buffer.from(photo.bytes).toString('base64'),
+            uploadedBy: actor.id,
+            uploadedAt: new Date().toISOString(),
+          },
+        };
+      }
       id = saint.id;
+    } else if (route === 'POST /saints/photo') {
+      check(canAdmin(actor.role), 'Only admins can update saint photos.', 403);
+      const saintId = trimId(body.saintId, 'Choose a saint.');
+      const existing = state.saints.find(s => s.id === saintId && s.status === 'approved');
+      check(existing, 'Saint not found.', 404);
+      const { mime, bytes } = parseImageDataUrl(body.dataUrl, 850_000, 256);
+      next.saintPhotos = {
+        ...(db.saintPhotos || {}),
+        [saintId]: {
+          mime,
+          base64: Buffer.from(bytes).toString('base64'),
+          uploadedBy: actor.id,
+          uploadedAt: new Date().toISOString(),
+        },
+      };
+      id = saintId;
+    } else if (route === 'POST /saints/photo/remove') {
+      check(canAdmin(actor.role), 'Only admins can update saint photos.', 403);
+      const saintId = trimId(body.saintId, 'Choose a saint.');
+      const existing = state.saints.find(s => s.id === saintId && s.status === 'approved');
+      check(existing, 'Saint not found.', 404);
+      next.saintPhotos = { ...(db.saintPhotos || {}) };
+      delete next.saintPhotos[saintId];
+      id = saintId;
     } else if (route === 'POST /register/withdraw') {
       const viharId = trimId(body.viharId, 'Choose a Vihar.');
-      const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved' && v.status !== 'cancelled' && v.endDate >= day());
+      const v = state.vihars.find(
+        v =>
+          v.id === viharId &&
+          v.approvalStatus === 'approved' &&
+          v.status !== 'cancelled' &&
+          v.status !== 'completed' &&
+          !v.completedAt &&
+          v.endDate >= day(),
+      );
       check(v, 'This Vihar is no longer open.');
       check(v.createdBy !== actor.id, 'The organiser cannot withdraw from their own Vihar.');
       const matches = row => row.viharId === v.id && row.userId === actor.id;
@@ -381,7 +650,10 @@ export function createApi(directory) {
       const targetId = trimId(body.userId, 'Choose a person.');
       const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved' && v.status !== 'cancelled');
       check(v, 'Vihar not found.', 404);
-      check(v.endDate >= day(), 'This Vihar is no longer open.');
+      check(
+        v.endDate >= day() && v.status !== 'completed' && !v.completedAt,
+        'This Vihar is no longer open.',
+      );
       check(v.createdBy !== targetId, 'The organiser cannot be removed from their own Vihar.');
       const matches = row => row.viharId === v.id && row.userId === targetId;
       check(state.registrations.some(matches), 'This member is not registered for this Vihar.', 404);
@@ -389,7 +661,14 @@ export function createApi(directory) {
       state.registrations = state.registrations.filter(r => !matches(r));
       id = v.id;
     } else if (route === 'POST /register' || route === 'POST /attendance') {
-      const v = state.vihars.find(v => v.id === body.viharId && v.approvalStatus === 'approved');
+      const v = state.vihars.find(
+        v =>
+          v.id === body.viharId &&
+          v.approvalStatus === 'approved' &&
+          v.status !== 'cancelled' &&
+          v.status !== 'completed' &&
+          !v.completedAt,
+      );
       const date = day();
       check(v && v.endDate >= date, 'This Vihar is no longer open.');
       const matches = row => row.userId === actor.id && row.viharId === v.id;
@@ -416,21 +695,36 @@ export function createApi(directory) {
   }
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     try {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const pathname = url.pathname;
       let body = {};
-      if (req.method !== 'GET') {
+      if (req.method === 'POST' || req.method === 'PUT') {
+        const maxBytes =
+          pathname === '/saints' || pathname === '/saints/photo' || pathname === '/vihars/photo'
+            ? 1_500_000
+            : pathname === '/me/photo'
+              ? 1_000_000
+              : 64_000;
         let raw = '';
+        let totalBytes = 0;
         req.setEncoding('utf8');
         for await (const piece of req) {
+          totalBytes += Buffer.byteLength(piece, 'utf8');
+          check(totalBytes <= maxBytes, 'Request too large.', 413);
           raw += piece;
-          check(raw.length <= 64000, 'Request too large.', 413);
         }
         body = JSON.parse(raw || '{}');
-        check(body && typeof body === 'object', 'Invalid request.');
+        check(body && typeof body === 'object' && !Array.isArray(body), 'Invalid request.');
       }
-      const result = handle(req, body, res);
+      const result = handle(req, url, body, res);
       if (res.statusCode === 304) {
         res.end();
+        return;
+      }
+      if (result && result.__raw) {
+        res.end(result.body);
         return;
       }
       res.setHeader('Content-Type', 'application/json');

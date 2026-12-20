@@ -17,7 +17,7 @@ import brandLogo from '../../assets/vihar-hub.png';
 import StatePicker from '../components/StatePicker';
 import Text from '../components/AppText';
 import { COLORS as C, FONTS as F, normalizeMobile } from '../theme';
-import { useAppActions, useI18n, useNetwork } from '../store/AppContext';
+import { useAppActions, useAuth, useI18n, useNetwork } from '../store/AppContext';
 import { ChoiceBar, FormField, LanguageSwitcher, PrimaryButton } from '../components/ui';
 import { hapticError, hapticSuccess } from '../components/motion';
 
@@ -67,10 +67,12 @@ function AuthShell({ children, scrollRef }) {
   );
 }
 
-export function AccountScreen() {
+export function AccountScreen({ hasInviteLink = false } = {}) {
   const { t } = useI18n();
+  const auth = useAuth();
   const { offline, refresh } = useNetwork();
   const { signIn, logout } = useAppActions();
+  const showInviteBanner = Boolean(hasInviteLink && !auth?.currentUser);
 
   const [signup, setSignup] = useState(false);
   const [form, setForm] = useState({ name: '', city: '', state: '', mobile: '', password: '' });
@@ -228,6 +230,24 @@ export function AccountScreen() {
 
   return (
     <AuthShell scrollRef={scrollRef}>
+      {showInviteBanner && (
+        <View
+          style={styles.inviteBanner}
+          accessible
+          accessibilityRole="text"
+          accessibilityLiveRegion="polite">
+          <Ionicons
+            name="footsteps-outline"
+            size={20}
+            color={C.primaryDeep}
+            style={styles.inviteBannerIcon}
+            accessible={false}
+          />
+          <Text style={styles.inviteBannerText}>
+            {t('deep_link_signin_banner')}
+          </Text>
+        </View>
+      )}
       <ChoiceBar
         tabs
         value={signup ? 'create' : 'login'}
@@ -361,6 +381,26 @@ const styles = StyleSheet.create({
     paddingTop: 22,
   },
   modeBar: { marginTop: 6, marginBottom: 22 },
+  inviteBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    backgroundColor: C.creamDeep,
+    borderWidth: 1,
+    borderColor: C.sunshine,
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    marginBottom: 14,
+  },
+  inviteBannerIcon: { marginTop: 1 },
+  inviteBannerText: {
+    flex: 1,
+    fontFamily: F.medium,
+    fontSize: 14,
+    lineHeight: 20,
+    color: C.ink,
+  },
   langSwitcher: { marginTop: 24 },
   textLink: { minHeight: 48, alignItems: 'center', justifyContent: 'center', paddingVertical: 12 },
   textLinkPressed: { opacity: 0.7 },

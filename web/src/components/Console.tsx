@@ -1,17 +1,19 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
-import { api, ApiError, clearStateCache } from '../api/client';
+import { api, ApiError, clearStateCache, viharShareLink } from '../api/client';
 import { snapshotKey, viharPhotoPrefix } from '../api/keys';
 import type { Attendance, Registration, Snapshot, User, Vihar } from '../api/schemas';
-import { dismissNotifications, notifySuccess } from '../lib/notify';
+import { dismissNotifications, notifyError, notifySuccess } from '../lib/notify';
 import {
   canManageParticipants,
+  canReopenVihar,
   countRegistrationsByVihar,
   filterVihars,
   formatDates,
   formatSadhuSummary,
   formatSadhviSummary,
   formatStartSlot,
+  indiaToday,
   participantCount,
   participantsFor,
   routeOf,
@@ -19,11 +21,23 @@ import {
   summarize,
   type Participant,
   type StatusFilter,
+  type ViharStatus,
 } from '../lib/vihars';
 import { useSession, type Session } from '../session';
 import { Brand } from './Brand';
 import StatusPill from './StatusPill';
-import { AlertIcon, LockIcon, LogoutIcon, RefreshIcon, SearchIcon, TrashIcon, UsersIcon } from './icons';
+import {
+  AlertIcon,
+  CheckIcon,
+  LinkIcon,
+  LockIcon,
+  LogoutIcon,
+  RefreshIcon,
+  ReopenIcon,
+  SearchIcon,
+  TrashIcon,
+  UsersIcon,
+} from './icons';
 
 const loadDeleteDialog = () => import('./DeleteDialog');
 const loadParticipantsDialog = () => import('./ParticipantsDialog');
@@ -86,6 +100,53 @@ function withoutPhoto(snapshot: Snapshot, viharId: string): Snapshot {
       ),
     },
   };
+}
+
+function withCompletion(snapshot: Snapshot, viharId: string, completed: boolean): Snapshot {
+  const today = indiaToday();
+  const completedAt = completed ? new Date().toISOString() : null;
+  return {
+    ...snapshot,
+    state: {
+      ...snapshot.state,
+      vihars: snapshot.state.vihars.map(vihar => {
+        if (vihar.id !== viharId) return vihar;
+        const nextStatus: ViharStatus = completed
+          ? 'completed'
+          : vihar.endDate < today
+            ? 'completed'
+            : vihar.startDate <= today
+              ? 'active'
+              : 'planned';
+        return { ...vihar, status: nextStatus, completedAt };
+      }),
+    },
+  };
+}
+
+async function copyToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to legacy copy below.
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const copied = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return copied;
+  } catch {
+    return false;
+  }
 }
 
 function Stat({
@@ -155,6 +216,40 @@ export default function Console({ session }: { session: Session }) {
       setPendingDelete(null);
       setActiveRosterViharId(current => (current === variables.id ? null : current));
       notifySuccess(`“${variables.title}” was deleted.`);
+    },
+  });
+
+  const complete = useMutation({
+    mutationFn: ({ viharId, completed }: { viharId: string; viharTitle: string; completed: boolean }) =>
+      api.completeVihar(session.token, viharId, completed),
+    onMutate: async variables => {
+      await queryClient.cancelQueries({ queryKey: snapshotKey });
+      const previous = queryClient.getQueryData<Snapshot>(snapshotKey);
+      if (previous) {
+        queryClient.setQueryData(
+          snapshotKey,
+          withCompletion(previous, variables.viharId, variables.completed),
+        );
+      }
+      return { previous };
+    },
+    onError: (error, variables, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(snapshotKey, context.previous);
+      }
+      if (error instanceof ApiError && error.status === 401) return;
+      const fallback = variables.completed
+        ? 'Could not mark this Vihar as done.'
+        : 'Could not reopen this Vihar.';
+      notifyError(error instanceof ApiError ? error.message : fallback);
+    },
+    onSuccess: (data, variables) => {
+      queryClient.setQueryData(snapshotKey, data);
+      notifySuccess(
+        variables.completed
+          ? `“${variables.viharTitle}” was marked done.`
+          : `“${variables.viharTitle}” was reopened.`,
+      );
     },
   });
 
@@ -255,6 +350,7 @@ export default function Console({ session }: { session: Session }) {
   const expired =
     (snapshotQuery.error instanceof ApiError && snapshotQuery.error.status === 401) ||
     (remove.error instanceof ApiError && remove.error.status === 401) ||
+    (complete.error instanceof ApiError && complete.error.status === 401) ||
     (removeParticipant.error instanceof ApiError && removeParticipant.error.status === 401) ||
     (withdraw.error instanceof ApiError && withdraw.error.status === 401) ||
     (uploadPhoto.error instanceof ApiError && uploadPhoto.error.status === 401) ||
@@ -383,6 +479,24 @@ export default function Console({ session }: { session: Session }) {
       });
     },
     [activeRosterVihar, resetRemovePhoto, uploadPhotoMutate],
+  );
+
+  const handleCopyShareLink = useCallback(async (vihar: Vihar) => {
+    const url = viharShareLink(vihar.id);
+    const copied = await copyToClipboard(url);
+    if (copied) {
+      notifySuccess(`Share link copied for “${vihar.title}”.`);
+    } else {
+      notifyError(`Could not copy share link. URL: ${url}`);
+    }
+  }, []);
+
+  const completeMutate = complete.mutate;
+  const handleToggleComplete = useCallback(
+    (vihar: Vihar, completed: boolean) => {
+      completeMutate({ viharId: vihar.id, viharTitle: vihar.title, completed });
+    },
+    [completeMutate],
   );
 
   return (
@@ -521,10 +635,10 @@ export default function Console({ session }: { session: Session }) {
                 <thead>
                   <tr className="border-b border-line/60 bg-cream-light/40 text-[9.5px] uppercase tracking-[0.14em] text-faint">
                     <th scope="col" className="px-4 py-2.5 font-bold sm:px-5">Vihar</th>
-                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[168px] lg:w-[264px]">Dates</th>
-                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[104px]">Status</th>
-                    <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[88px]">Sevaks</th>
-                    <th scope="col" className="w-[68px] px-3 py-2.5 text-right font-bold sm:w-[128px] sm:px-5">Action</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[144px] md:w-[164px] lg:w-[220px]">Dates</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[100px] md:w-[104px]">Status</th>
+                    <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[70px] md:w-[76px] lg:w-[80px]">Sevaks</th>
+                    <th scope="col" className="w-[68px] px-3 py-2.5 text-right font-bold sm:w-[152px] md:w-[216px] lg:w-[332px] sm:px-5">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line/50">
@@ -561,10 +675,10 @@ export default function Console({ session }: { session: Session }) {
                 <thead>
                   <tr className="border-b border-line/60 bg-cream-light/40 text-[9.5px] uppercase tracking-[0.14em] text-faint">
                     <th scope="col" className="px-4 py-2.5 font-bold sm:px-5">Vihar</th>
-                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[168px] lg:w-[264px]">Dates</th>
-                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[104px]">Status</th>
-                    <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[88px]">Sevaks</th>
-                    <th scope="col" className="w-[68px] px-3 py-2.5 text-right font-bold sm:w-[128px] sm:px-5">Action</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[144px] md:w-[164px] lg:w-[220px]">Dates</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[100px] md:w-[104px]">Status</th>
+                    <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[70px] md:w-[76px] lg:w-[80px]">Sevaks</th>
+                    <th scope="col" className="w-[68px] px-3 py-2.5 text-right font-bold sm:w-[152px] md:w-[216px] lg:w-[332px] sm:px-5">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-line/50">
@@ -573,6 +687,9 @@ export default function Console({ session }: { session: Session }) {
                     const sadhviSummary = formatSadhviSummary(vihar);
                     const startSlot = formatStartSlot(vihar.startSlot);
                     const sevaks = participantCount(vihar, registrationCounts);
+                    const rowStatus = statusOf(vihar);
+                    const canReopen = canReopenVihar(vihar);
+                    const isCompletingRow = complete.isPending && complete.variables?.viharId === vihar.id;
                     return (
                       <tr key={vihar.id} className="row-hover align-middle">
                         <td className="px-4 py-3 sm:px-5">
@@ -605,8 +722,8 @@ export default function Console({ session }: { session: Session }) {
                               · {sevaks} {sevaks === 1 ? 'sevak' : 'sevaks'}
                             </span>
                           </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-2 sm:hidden">
-                            <StatusPill status={statusOf(vihar)} />
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 sm:hidden">
+                            <StatusPill status={rowStatus} />
                             <button
                               type="button"
                               aria-label={`Manage sevaks for ${vihar.title}`}
@@ -618,6 +735,40 @@ export default function Console({ session }: { session: Session }) {
                               <UsersIcon className="size-3.5 shrink-0" />
                               <span>Sevaks</span>
                             </button>
+                            <button
+                              type="button"
+                              aria-label={`Copy Share Link for ${vihar.title}`}
+                              title="Copy Share Link"
+                              onClick={() => void handleCopyShareLink(vihar)}
+                              className="btn-press inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-line bg-white px-3 py-1 text-[11px] font-semibold text-muted hover:border-brand/30 hover:text-brand-deep"
+                            >
+                              <LinkIcon className="size-3.5 shrink-0" />
+                              <span>Copy Link</span>
+                            </button>
+                            {canManage && rowStatus !== 'completed' && (
+                              <button
+                                type="button"
+                                disabled={complete.isPending}
+                                aria-label={`Mark Done: ${vihar.title}`}
+                                onClick={() => handleToggleComplete(vihar, true)}
+                                className="btn-press inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-green/30 bg-green-bg/60 px-3 py-1 text-[11px] font-semibold text-green hover:border-green/50 hover:bg-green-bg disabled:opacity-60"
+                              >
+                                <CheckIcon className="size-3.5 shrink-0" />
+                                <span>{isCompletingRow ? 'Saving…' : 'Mark Done'}</span>
+                              </button>
+                            )}
+                            {canManage && rowStatus === 'completed' && canReopen && (
+                              <button
+                                type="button"
+                                disabled={complete.isPending}
+                                aria-label={`Reopen ${vihar.title}`}
+                                onClick={() => handleToggleComplete(vihar, false)}
+                                className="btn-press inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-brand/25 bg-cream-light px-3 py-1 text-[11px] font-semibold text-brand-deep hover:border-brand/40 hover:bg-cream-deep disabled:opacity-60"
+                              >
+                                <ReopenIcon className="size-3.5 shrink-0" />
+                                <span>{isCompletingRow ? 'Saving…' : 'Reopen'}</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                         <td className="hidden px-3 py-3 text-[12px] text-muted sm:table-cell">
@@ -631,7 +782,7 @@ export default function Console({ session }: { session: Session }) {
                           </div>
                         </td>
                         <td className="hidden px-3 py-3 sm:table-cell">
-                          <StatusPill status={statusOf(vihar)} />
+                          <StatusPill status={rowStatus} />
                         </td>
                         <td className="hidden px-3 py-3 text-right sm:table-cell">
                           <button
@@ -648,23 +799,61 @@ export default function Console({ session }: { session: Session }) {
                           </button>
                         </td>
                         <td className="px-3 py-3 text-right sm:px-5">
-                          <button
-                            type="button"
-                            disabled={!isSuperAdmin}
-                            title={isSuperAdmin ? `Delete ${vihar.title}` : 'Only a Super Admin can delete Vihars.'}
-                            aria-label={isSuperAdmin ? `Delete ${vihar.title}` : 'Locked: only a Super Admin can delete Vihars.'}
-                            onPointerEnter={prefetchDelete}
-                            onFocus={prefetchDelete}
-                            onClick={() => openDeleteDialog(vihar)}
-                            className={
-                              isSuperAdmin
-                                ? 'btn-press inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] font-semibold text-red hover:border-red/25 hover:bg-red-bg sm:min-h-8 sm:min-w-0'
-                                : 'inline-flex min-h-11 min-w-11 cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-line/70 px-2.5 py-1.5 text-[11.5px] font-semibold text-faint/60 sm:min-h-8 sm:min-w-0'
-                            }
-                          >
-                            {isSuperAdmin ? <TrashIcon className="size-3.5 shrink-0" /> : <LockIcon className="size-3.5 shrink-0" />}
-                            <span className="hidden sm:inline">{isSuperAdmin ? 'Delete' : 'Locked'}</span>
-                          </button>
+                          <div className="flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              title="Copy Share Link"
+                              aria-label={`Copy Share Link for ${vihar.title}`}
+                              onClick={() => void handleCopyShareLink(vihar)}
+                              className="btn-press hidden min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-white px-2 py-1.5 text-[11.5px] font-semibold text-muted hover:border-brand/30 hover:text-brand-deep sm:inline-flex lg:px-2.5"
+                            >
+                              <LinkIcon className="size-3.5 shrink-0" />
+                              <span className="hidden lg:inline">Copy link</span>
+                            </button>
+                            {canManage && rowStatus !== 'completed' && (
+                              <button
+                                type="button"
+                                disabled={complete.isPending}
+                                title={`Mark ${vihar.title} as done`}
+                                aria-label={`Mark Done: ${vihar.title}`}
+                                onClick={() => handleToggleComplete(vihar, true)}
+                                className="btn-press hidden min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-green/30 bg-green-bg/60 px-2.5 py-1.5 text-[11.5px] font-semibold text-green hover:border-green/50 hover:bg-green-bg disabled:opacity-60 sm:inline-flex"
+                              >
+                                <CheckIcon className="size-3.5 shrink-0" />
+                                <span>{isCompletingRow ? 'Saving…' : 'Mark Done'}</span>
+                              </button>
+                            )}
+                            {canManage && rowStatus === 'completed' && canReopen && (
+                              <button
+                                type="button"
+                                disabled={complete.isPending}
+                                title={`Reopen ${vihar.title}`}
+                                aria-label={`Reopen ${vihar.title}`}
+                                onClick={() => handleToggleComplete(vihar, false)}
+                                className="btn-press hidden min-h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-brand/25 bg-cream-light px-2.5 py-1.5 text-[11.5px] font-semibold text-brand-deep hover:border-brand/40 hover:bg-cream-deep disabled:opacity-60 sm:inline-flex"
+                              >
+                                <ReopenIcon className="size-3.5 shrink-0" />
+                                <span>{isCompletingRow ? 'Saving…' : 'Reopen'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={!isSuperAdmin}
+                              title={isSuperAdmin ? `Delete ${vihar.title}` : 'Only a Super Admin can delete Vihars.'}
+                              aria-label={isSuperAdmin ? `Delete ${vihar.title}` : 'Locked: only a Super Admin can delete Vihars.'}
+                              onPointerEnter={prefetchDelete}
+                              onFocus={prefetchDelete}
+                              onClick={() => openDeleteDialog(vihar)}
+                              className={
+                                isSuperAdmin
+                                  ? 'btn-press inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-line px-2 py-1.5 text-[11.5px] font-semibold text-red hover:border-red/25 hover:bg-red-bg sm:min-h-8 sm:min-w-0 lg:px-2.5'
+                                  : 'inline-flex min-h-11 min-w-11 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border border-line/70 px-2 py-1.5 text-[11.5px] font-semibold text-faint/60 sm:min-h-8 sm:min-w-0 lg:px-2.5'
+                              }
+                            >
+                              {isSuperAdmin ? <TrashIcon className="size-3.5 shrink-0" /> : <LockIcon className="size-3.5 shrink-0" />}
+                              <span className="hidden lg:inline">{isSuperAdmin ? 'Delete' : 'Locked'}</span>
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -711,6 +900,7 @@ export default function Console({ session }: { session: Session }) {
             error={rosterError}
             photoBusy={photoBusy}
             photoError={photoError}
+            completeBusy={complete.isPending && complete.variables?.viharId === activeRosterVihar?.id}
             onClose={closeRosterDialog}
             onRemove={(userId, userName) => {
               if (!activeRosterVihar) return;
@@ -739,6 +929,8 @@ export default function Console({ session }: { session: Session }) {
                 viharTitle: activeRosterVihar.title,
               });
             }}
+            onCopyShareLink={vihar => void handleCopyShareLink(vihar)}
+            onToggleComplete={handleToggleComplete}
             onClearErrors={clearRosterErrors}
             onSessionExpired={resetSessionState}
           />

@@ -93,3 +93,17 @@ test('sadhu and sadhvi strings remain strictly separated', () => {
     }
   }
 });
+
+test('completion, saint photo, and category server errors translate cleanly into Hindi and Marathi', () => {
+  const cases = [
+    ['Only admins can mark a Vihar completed.', 'srv_admins_complete_only'],
+    ['Only admins can update saint photos.', 'srv_admins_saint_photo_only'],
+    ['Choose Sadhu Ji or Sadhvi Ji.', 'srv_saint_category_required'],
+    ['This Vihar is already completed.', 'srv_vihar_already_completed'],
+  ];
+  for (const locale of ['hi', 'mr']) {
+    for (const [message, key] of cases) {
+      assert.equal(translateServerError(locale, message), STRINGS[locale][key]);
+    }
+  }
+});

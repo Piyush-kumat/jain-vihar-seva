@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, clearStateCache } from './client';
+import { api, clearStateCache, viharShareLink } from './client';
 
 const snapshot = {
   currentUserId: 'u1',
@@ -324,6 +324,140 @@ describe('api client', () => {
     await expect(api.fetchViharPhoto('session-token', 'v1', 'v1')).rejects.toMatchObject({
       name: 'ApiError',
       status: 0,
+    });
+  });
+
+  it('posts completion and reopen payloads to /vihars/complete and clears the ETag cache', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(snapshot, 200, { ETag: '"snap-v1"' }))
+      .mockResolvedValueOnce(
+        respond({
+          ...snapshot,
+          id: 'v1',
+          state: {
+            ...snapshot.state,
+            vihars: [
+              {
+                ...snapshot.state.vihars[0],
+                status: 'completed',
+                completedAt: '2026-12-20T10:30:00Z',
+              },
+            ],
+          },
+        }),
+      )
+      .mockResolvedValueOnce(respond(snapshot, 200, { ETag: '"snap-v2"' }))
+      .mockResolvedValueOnce(
+        respond({
+          ...snapshot,
+          id: 'v1',
+          state: {
+            ...snapshot.state,
+            vihars: [
+              {
+                ...snapshot.state.vihars[0],
+                status: 'active',
+                completedAt: null,
+              },
+            ],
+          },
+        }),
+      );
+
+    await api.fetchState('session-token');
+    const completed = await api.completeVihar('session-token', 'v1');
+    expect(completed.state.vihars[0]?.status).toBe('completed');
+    expect(completed.state.vihars[0]?.completedAt).toBe('2026-12-20T10:30:00Z');
+    const completeCall = lastCall();
+    expect(completeCall.url).toBe('/api/vihars/complete');
+    expect(completeCall.init?.method).toBe('POST');
+    expect(JSON.parse(String(completeCall.init?.body))).toEqual({ viharId: 'v1', completed: true });
+    expect((completeCall.init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token');
+
+    // ETag cache must have been invalidated by completeVihar.
+    await api.fetchState('session-token');
+    expect((lastCall().init?.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+
+    const reopened = await api.completeVihar('session-token', 'v1', false);
+    expect(reopened.state.vihars[0]?.status).toBe('active');
+    expect(reopened.state.vihars[0]?.completedAt).toBeNull();
+    const reopenCall = lastCall();
+    expect(reopenCall.url).toBe('/api/vihars/complete');
+    expect(JSON.parse(String(reopenCall.init?.body))).toEqual({ viharId: 'v1', completed: false });
+  });
+
+  it('surfaces errors from /vihars/complete', async () => {
+    fetchMock.mockResolvedValueOnce(respond({ error: 'Only admins can update Vihar completion.' }, 403));
+
+    await expect(api.completeVihar('session-token', 'v1', true)).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 403,
+      message: 'Only admins can update Vihar completion.',
+    });
+  });
+
+  it('builds URL-encoded share links for Vihars', () => {
+    expect(viharShareLink('v1')).toBe('https://vihar-hub-api.vihar-hub.workers.dev/v/v1');
+    expect(api.viharShareLink('vihar 1/a')).toBe(
+      'https://vihar-hub-api.vihar-hub.workers.dev/v/vihar%201%2Fa',
+    );
+  });
+
+  it('accepts optional avatarVersion, completion, participant IDs, and saint metadata in snapshots', async () => {
+    fetchMock.mockResolvedValueOnce(
+      respond({
+        currentUserId: 'u1',
+        state: {
+          ...snapshot.state,
+          users: [
+            {
+              id: 'u1',
+              name: 'Piyush Kumat',
+              role: 'Super Admin',
+              status: 'approved',
+              avatarVersion: '2026-12-19T08:00:00Z',
+            },
+          ],
+          vihars: [
+            {
+              ...snapshot.state.vihars[0],
+              completedAt: '2026-12-20T09:00:00Z',
+              registeredUserIds: ['u1', 'u2'],
+              presentUserIds: ['u1'],
+            },
+          ],
+          saints: [
+            {
+              id: 's1',
+              name: 'Acharya Shri Mahashraman Ji',
+              category: 'sadhu',
+              photoVersion: '2026-12-19T08:00:00Z',
+            },
+            {
+              id: 's2',
+              name: 'Sadhvi Shri Kanakprabha Ji',
+              category: 'sadhvi',
+              photoVersion: null,
+            },
+          ],
+        },
+      }),
+    );
+
+    const parsed = await api.fetchState('session-token');
+    expect(parsed.state.users[0]?.avatarVersion).toBe('2026-12-19T08:00:00Z');
+    expect(parsed.state.vihars[0]?.completedAt).toBe('2026-12-20T09:00:00Z');
+    expect(parsed.state.vihars[0]?.registeredUserIds).toEqual(['u1', 'u2']);
+    expect(parsed.state.vihars[0]?.presentUserIds).toEqual(['u1']);
+    expect(parsed.state.saints[0]).toMatchObject({
+      id: 's1',
+      category: 'sadhu',
+      photoVersion: '2026-12-19T08:00:00Z',
+    });
+    expect(parsed.state.saints[1]).toMatchObject({
+      id: 's2',
+      category: 'sadhvi',
+      photoVersion: null,
     });
   });
 });

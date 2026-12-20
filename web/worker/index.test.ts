@@ -116,6 +116,69 @@ describe('admin worker', () => {
     expect(response.headers.get('vary')).toBe('Accept-Encoding, Authorization');
   });
 
+  it('preserves private Cache-Control and Vary: Authorization on GET /api/me/photo, /api/members/:id/photo, and /api/saints/:id/photo', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (request: Request) => {
+        const url = new URL(request.url);
+        if (request.headers.get('if-none-match')) {
+          return new Response(null, {
+            status: 304,
+            headers: {
+              ETag: `"etag-${url.pathname}"`,
+              'Cache-Control': 'private, max-age=604800, immutable',
+            },
+          });
+        }
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/jpeg',
+            'Cache-Control': 'public, max-age=604800, immutable',
+            ETag: `"etag-${url.pathname}"`,
+            Vary: 'Accept-Encoding',
+          },
+        });
+      }),
+    );
+
+    for (const path of ['/api/me/photo', '/api/members/u1/photo', '/api/saints/s1/photo']) {
+      const res = await app.request(
+        `https://admin.example.test${path}?v=1`,
+        { headers: { Authorization: 'Bearer session-token' } },
+        env(),
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, max-age=604800, immutable');
+      expect(res.headers.get('vary')).toBe('Accept-Encoding, Authorization');
+      expect(res.headers.get('etag')).toBe(`"etag-${path.slice(4)}"`);
+
+      const notModified = await app.request(
+        `https://admin.example.test${path}?v=1`,
+        { headers: { Authorization: 'Bearer session-token', 'If-None-Match': `"etag-${path.slice(4)}"` } },
+        env(),
+      );
+      expect(notModified.status).toBe(304);
+      expect(notModified.headers.get('cache-control')).toBe('private, max-age=604800, immutable');
+      expect(notModified.headers.get('vary')).toBe('Authorization');
+    }
+
+    // Non-GET or non-matching paths still stay strictly no-store.
+    const postPhoto = await app.request(
+      'https://admin.example.test/api/me/photo',
+      { method: 'POST', headers: { Authorization: 'Bearer session-token' }, body: '{}' },
+      env(),
+    );
+    expect(postPhoto.headers.get('cache-control')).toBe('no-store');
+
+    const nestedPath = await app.request(
+      'https://admin.example.test/api/members/u1/photo/remove',
+      { headers: { Authorization: 'Bearer session-token' } },
+      env(),
+    );
+    expect(nestedPath.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('keeps no-store on non-ok GET /api/photo responses', async () => {
     vi.stubGlobal(
       'fetch',

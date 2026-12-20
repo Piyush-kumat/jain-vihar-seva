@@ -8,6 +8,11 @@ import {
 } from './schemas';
 
 const BASE = '/api';
+const SHARE_ORIGIN = 'https://vihar-hub-api.vihar-hub.workers.dev';
+
+export function viharShareLink(viharId: string): string {
+  return `${SHARE_ORIGIN}/v/${encodeURIComponent(viharId)}`;
+}
 
 type CachedState = {
   etag: string;
@@ -148,6 +153,22 @@ export async function deleteVihar(token: string, viharId: string): Promise<Snaps
   }
 }
 
+export async function completeVihar(
+  token: string,
+  viharId: string,
+  completed = true,
+): Promise<Snapshot> {
+  try {
+    return parse(snapshotSchema, await request('/vihars/complete', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ viharId, completed }),
+    }));
+  } finally {
+    stateCache.delete(token);
+  }
+}
+
 export async function withdrawRegistration(token: string, viharId: string): Promise<Snapshot> {
   try {
     return parse(snapshotSchema, await request('/register/withdraw', {
@@ -238,6 +259,8 @@ export const api = {
   login,
   fetchState,
   deleteVihar,
+  completeVihar,
+  viharShareLink,
   withdrawRegistration,
   removeParticipant,
   uploadViharPhoto,

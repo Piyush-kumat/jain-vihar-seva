@@ -12,6 +12,7 @@ import { COLORS, FONTS, initials, roleBadgeColor } from '../theme';
 import { useI18n } from '../store/AppContext';
 import { LANGUAGES } from '../i18n';
 import { AnimatedPressable } from './motion';
+import { AuthedImage } from './AuthedImage';
 
 const PRIMARY_DEEP = COLORS.primaryDeep;
 const INK = COLORS.ink;
@@ -133,13 +134,23 @@ export const LogoBadge = React.memo(function LogoBadge({ size = 52 }) {
   );
 });
 
-export const Avatar = React.memo(function Avatar({ name, size = 44, color = PRIMARY_DEEP }) {
+export const Avatar = React.memo(function Avatar({
+  name,
+  size = 44,
+  color = PRIMARY_DEEP,
+  photoSource,
+}) {
   const { t } = useI18n();
   const label = cleanText(name) || t('user_word');
   const fontSize = Math.max(14, Math.min(Math.round(size * 0.4), 30));
+  const hasPhoto = Boolean(photoSource?.uri);
   return (
     <View
-      style={[styles.avatar, { width: size, height: size, borderRadius: size / 2, backgroundColor: color }]}
+      style={[
+        styles.avatar,
+        { width: size, height: size, borderRadius: size / 2, backgroundColor: color },
+        hasPhoto && styles.avatarOverflow,
+      ]}
       accessible
       accessibilityRole="image"
       accessibilityLabel={label}>
@@ -149,6 +160,13 @@ export const Avatar = React.memo(function Avatar({ name, size = 44, color = PRIM
         style={[styles.avatarText, { fontSize, color: readableOn(color) }]}>
         {initials(name) || '?'}
       </Text>
+      {hasPhoto && (
+        <AuthedImage
+          source={photoSource}
+          style={[styles.avatarPhoto, { borderRadius: size / 2 }]}
+          contentFit="cover"
+        />
+      )}
     </View>
   );
 });
@@ -598,6 +616,13 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: BORDER_STRONG,
+  },
+  avatarOverflow: { overflow: 'hidden' },
+  avatarPhoto: {
+    ...StyleSheet.absoluteFillObject,
+    width: '100%',
+    height: '100%',
+    backgroundColor: 'transparent',
   },
   avatarText: { fontFamily: FONTS.bold },
   badge: {

@@ -3,6 +3,7 @@ import { Tabs } from '@base-ui/react/tabs';
 import { useEffect, useRef, useState } from 'react';
 import type { User, Vihar } from '../api/schemas';
 import {
+  canReopenVihar,
   formatDates,
   formatSadhuSummary,
   formatSadhviSummary,
@@ -14,7 +15,7 @@ import {
 import GroupPhotoTab from './GroupPhotoTab';
 import SevaksTab, { type RosterConfirmAction } from './SevaksTab';
 import StatusPill from './StatusPill';
-import { CloseIcon, PhotoIcon, UsersIcon } from './icons';
+import { CheckIcon, CloseIcon, LinkIcon, PhotoIcon, ReopenIcon, UsersIcon } from './icons';
 
 type Props = {
   open: boolean;
@@ -28,11 +29,14 @@ type Props = {
   error: string | null;
   photoBusy: boolean;
   photoError: string | null;
+  completeBusy: boolean;
   onClose: () => void;
   onRemove: (userId: string, userName: string) => void;
   onWithdraw: () => void;
   onUploadPhoto: (dataUrl: string) => void;
   onRemovePhoto: () => void;
+  onCopyShareLink: (vihar: Vihar) => void;
+  onToggleComplete: (vihar: Vihar, completed: boolean) => void;
   onClearErrors: () => void;
   onSessionExpired: () => void;
 };
@@ -59,11 +63,14 @@ export default function ParticipantsDialog({
   error,
   photoBusy,
   photoError,
+  completeBusy,
   onClose,
   onRemove,
   onWithdraw,
   onUploadPhoto,
   onRemovePhoto,
+  onCopyShareLink,
+  onToggleComplete,
   onClearErrors,
   onSessionExpired,
 }: Props) {
@@ -105,7 +112,8 @@ export default function ParticipantsDialog({
 
   const status = statusOf(activeVihar);
   const isCompleted = status === 'completed';
-  const anyBusy = busy || photoBusy || preparingPhoto;
+  const canReopen = canReopenVihar(activeVihar);
+  const anyBusy = busy || photoBusy || preparingPhoto || completeBusy;
   const hasPhoto = Boolean(activeVihar.photoVersion);
   const sadhuSummary = formatSadhuSummary(activeVihar);
   const sadhviSummary = formatSadhviSummary(activeVihar);
@@ -181,6 +189,42 @@ export default function ParticipantsDialog({
                   <span className="inline-flex shrink-0 items-center rounded-full border border-brand/20 bg-cream-deep/75 px-2.5 py-0.5 text-[10.5px] font-semibold leading-tight text-brand-deep">
                     {startSlot}
                   </span>
+                )}
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  aria-label={`Copy Share Link for ${activeVihar.title}`}
+                  onClick={() => onCopyShareLink(activeVihar)}
+                  className="btn-press inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-xs font-semibold text-muted hover:border-brand/30 hover:text-brand-deep sm:min-h-8 sm:px-2.5"
+                >
+                  <LinkIcon className="size-3.5 shrink-0" />
+                  <span>Copy Share Link</span>
+                </button>
+                {canManage && !isCompleted && (
+                  <button
+                    type="button"
+                    disabled={anyBusy}
+                    aria-label={`Mark Done: ${activeVihar.title}`}
+                    onClick={() => onToggleComplete(activeVihar, true)}
+                    className="btn-press inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-green/30 bg-green-bg/60 px-3 py-1.5 text-xs font-semibold text-green hover:border-green/50 hover:bg-green-bg disabled:opacity-60 sm:min-h-8 sm:px-2.5"
+                  >
+                    <CheckIcon className="size-3.5 shrink-0" />
+                    <span>{completeBusy ? 'Saving…' : 'Mark Done'}</span>
+                  </button>
+                )}
+                {canManage && isCompleted && canReopen && (
+                  <button
+                    type="button"
+                    disabled={anyBusy}
+                    aria-label={`Reopen ${activeVihar.title}`}
+                    onClick={() => onToggleComplete(activeVihar, false)}
+                    className="btn-press inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-lg border border-brand/25 bg-cream-light px-3 py-1.5 text-xs font-semibold text-brand-deep hover:border-brand/40 hover:bg-cream-deep disabled:opacity-60 sm:min-h-8 sm:px-2.5"
+                  >
+                    <ReopenIcon className="size-3.5 shrink-0" />
+                    <span>{completeBusy ? 'Saving…' : 'Reopen'}</span>
+                  </button>
                 )}
               </div>
             </div>

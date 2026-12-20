@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vihar Hub",
     "slug": "jain-vihar-seva",
-    "version": "1.7.0",
+    "version": "1.8.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/vihar-hub.png",
@@ -10,12 +10,26 @@
       "**/*"
     ],
     "android": {
-      "versionCode": 8,
+      "versionCode": 108000,
       "package": "com.piyushkumat.jainviharseva",
-      "softwareKeyboardLayoutMode": "resize"
+      "softwareKeyboardLayoutMode": "resize",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "vihar-hub-api.vihar-hub.workers.dev",
+              "pathPrefix": "/v/"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "ios": {
-      "buildNumber": "8",
+      "buildNumber": "108000",
       "supportsTablet": true,
       "bundleIdentifier": "com.piyushkumat.jainviharseva",
       "infoPlist": {

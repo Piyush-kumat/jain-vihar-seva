@@ -12,6 +12,12 @@ export type Env = {
 
 export const DEFAULT_API_ORIGIN = 'https://vihar-hub-api.vihar-hub.workers.dev';
 
+const PHOTO_READ_PATH_RE = /^\/(?:photo|me\/photo|(?:members|saints)\/[^/]+\/photo)$/;
+
+function isPhotoReadPath(path: string): boolean {
+  return PHOTO_READ_PATH_RE.test(path);
+}
+
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 const HOP_BY_HOP_HEADERS = [
@@ -137,7 +143,7 @@ app.all('/api/*', async c => {
     stripHopByHopHeaders(headers);
     headers.delete('set-cookie');
 
-    const isPhotoRead = method === 'GET' && upstreamPath === '/photo';
+    const isPhotoRead = method === 'GET' && isPhotoReadPath(upstreamPath);
     if (isPhotoRead && (response.ok || response.status === 304)) {
       headers.set('Cache-Control', ensurePrivateCacheControl(headers.get('cache-control')));
       appendVary(headers, 'Authorization');

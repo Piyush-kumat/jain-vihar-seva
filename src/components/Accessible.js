@@ -171,7 +171,7 @@ const RouteCardView = React.memo(function RouteCardView({
 }) {
   const { t, tp, language } = useI18n();
   const today = todayISO();
-  const ended = vihar.endDate && vihar.endDate < today;
+  const ended = vihar.status === 'completed' || Boolean(vihar.endDate && vihar.endDate < today);
   const active = !ended && vihar.status === 'active';
   const status = ended ? t('status_completed') : active ? t('status_in_progress') : t('status_upcoming');
   const todayLabel = todayRec

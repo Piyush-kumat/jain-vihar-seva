@@ -5,7 +5,7 @@ import { View, StyleSheet } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { FlashList } from '@shopify/flash-list';
 import { COLORS, FONTS, ROLES, canAdmin, formatDate, formatMonth, todayISO } from '../theme';
-import { useAppData, useAuth, useI18n } from '../store/AppContext';
+import { useAppActions, useAppData, useAuth, useI18n } from '../store/AppContext';
 import { Avatar, ChoiceBar } from '../components/ui';
 import { ListPage } from '../components/Accessible';
 
@@ -20,13 +20,19 @@ const ListSeparator = React.memo(function ListSeparator() {
   return <View style={styles.listGap} />;
 });
 
-const LeaderboardRow = React.memo(function LeaderboardRow({ entry, isYou, t, tp }) {
+const LeaderboardRow = React.memo(function LeaderboardRow({ entry, isYou, memberPhotoSource, t, tp }) {
   const isTop3 = entry.attendanceCount > 0 && entry.rank <= 3;
   const a11yLabel = tp('rank_a11y', entry.attendanceCount, {
     rank: entry.rank,
     name: entry.user.name,
     you: isYou ? t('you_a11y_suffix') : '',
   });
+  const photoSource = useMemo(
+    () => (entry.user?.avatarVersion && memberPhotoSource
+      ? memberPhotoSource(entry.user.id, entry.user.avatarVersion)
+      : null),
+    [entry.user?.id, entry.user?.avatarVersion, memberPhotoSource],
+  );
 
   return (
     <View
@@ -38,6 +44,18 @@ const LeaderboardRow = React.memo(function LeaderboardRow({ entry, isYou, t, tp 
         <Text style={[styles.rankText, !isTop3 && styles.rankTextOther]}>
           {entry.rank}
         </Text>
+      </View>
+      <View
+        style={styles.leaderboardAvatar}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+      >
+        <Avatar
+          name={entry.user.name}
+          size={40}
+          color={PRIMARY_DEEP}
+          photoSource={photoSource}
+        />
       </View>
       <View style={styles.rowText}>
         <Text style={styles.rowTitle}>
@@ -58,6 +76,7 @@ const LeaderboardRow = React.memo(function LeaderboardRow({ entry, isYou, t, tp 
 export function Top3Screen({ goBack }) {
   const { state } = useAppData();
   const { currentUser } = useAuth();
+  const { memberPhotoSource } = useAppActions();
   const { t, tp, language } = useI18n();
   const [period, setPeriod] = useState('monthly');
   const today = todayISO();
@@ -86,18 +105,19 @@ export function Top3Screen({ goBack }) {
 
   const currentUserId = currentUser?.id;
   const extraData = useMemo(
-    () => ({ currentUserId, language }),
-    [currentUserId, language]
+    () => ({ currentUserId, language, memberPhotoSource }),
+    [currentUserId, language, memberPhotoSource]
   );
 
   const renderItem = useCallback(({ item }) => (
     <LeaderboardRow
       entry={item}
       isYou={item.user.id === currentUserId}
+      memberPhotoSource={memberPhotoSource}
       t={t}
       tp={tp}
     />
-  ), [currentUserId, t, tp]);
+  ), [currentUserId, memberPhotoSource, t, tp]);
 
   const hasLeaderboard = leaderboard.length > 0;
   const listHeader = useMemo(() => (
@@ -211,13 +231,22 @@ const PersonalHistoryRow = React.memo(function PersonalHistoryRow({
 const CommunityHistoryRow = React.memo(function CommunityHistoryRow({
   attendance,
   avatarName,
+  avatarUserId,
+  avatarVersion,
+  memberPhotoSource,
   displayName,
   viharTitle,
   language,
 }) {
+  const photoSource = useMemo(
+    () => (avatarUserId && avatarVersion && memberPhotoSource
+      ? memberPhotoSource(avatarUserId, avatarVersion)
+      : null),
+    [avatarUserId, avatarVersion, memberPhotoSource],
+  );
   return (
     <View style={[styles.card, styles.rowCard]}>
-      <Avatar name={avatarName} size={52} color={PRIMARY_DEEP} />
+      <Avatar name={avatarName} size={52} color={PRIMARY_DEEP} photoSource={photoSource} />
       <View style={styles.rowText}>
         <Text style={styles.rowTitle}>{displayName}</Text>
         <Text style={styles.meta}>
@@ -238,6 +267,7 @@ const CommunityHistoryRow = React.memo(function CommunityHistoryRow({
 export function HistoryScreen({ goBack }) {
   const { state, indexes, userById, viharById } = useAppData();
   const { currentUser } = useAuth();
+  const { memberPhotoSource } = useAppActions();
   const { t, language } = useI18n();
 
   const userId = currentUser?.id;
@@ -304,6 +334,8 @@ export function HistoryScreen({ goBack }) {
           type: 'community',
           attendance: a,
           avatarName: user?.name,
+          avatarUserId: user?.id,
+          avatarVersion: user?.avatarVersion,
           displayName: user?.name || a.userId,
           viharTitle: vihar ? vihar.title : a.viharId,
         });
@@ -312,6 +344,11 @@ export function HistoryScreen({ goBack }) {
 
     return list;
   }, [mine, community, indexes?.viharsById, indexes?.usersById, viharById, userById, t]);
+
+  const extraData = useMemo(
+    () => ({ language, memberPhotoSource }),
+    [language, memberPhotoSource]
+  );
 
   const renderItem = useCallback(({ item }) => {
     switch (item.type) {
@@ -331,6 +368,9 @@ export function HistoryScreen({ goBack }) {
           <CommunityHistoryRow
             attendance={item.attendance}
             avatarName={item.avatarName}
+            avatarUserId={item.avatarUserId}
+            avatarVersion={item.avatarVersion}
+            memberPhotoSource={memberPhotoSource}
             displayName={item.displayName}
             viharTitle={item.viharTitle}
             language={language}
@@ -339,7 +379,7 @@ export function HistoryScreen({ goBack }) {
       default:
         return <HistoryEmptyCard icon={item.icon} title={item.title} />;
     }
-  }, [language, t]);
+  }, [language, memberPhotoSource, t]);
 
   return (
     <ListPage title={t('history_title')} goBack={goBack}>
@@ -350,7 +390,7 @@ export function HistoryScreen({ goBack }) {
         getItemType={typeOfItem}
         ItemSeparatorComponent={ListSeparator}
         contentContainerStyle={styles.listContent}
-        extraData={language}
+        extraData={extraData}
       />
     </ListPage>
   );
@@ -447,6 +487,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 4,
+    flexShrink: 0,
+  },
+  leaderboardAvatar: {
+    marginLeft: 6,
     flexShrink: 0,
   },
   rankBadgeTop: {

@@ -8,6 +8,7 @@ export const userSchema = z.object({
   state: z.string().nullish(),
   role: z.string(),
   status: z.string().optional(),
+  avatarVersion: z.string().nullish(),
 });
 export type User = z.infer<typeof userSchema>;
 
@@ -25,6 +26,9 @@ export const viharSchema = z.object({
   sanghId: z.string().optional(),
   createdBy: z.string().nullish(),
   photoVersion: z.string().nullish(),
+  completedAt: z.string().nullish(),
+  registeredUserIds: z.array(z.string()).optional(),
+  presentUserIds: z.array(z.string()).optional(),
   sadhuName: z.string().nullish(),
   sadhuCount: z.number().int().nullish(),
   sadhviName: z.string().nullish(),
@@ -52,6 +56,18 @@ export const attendanceSchema = z.object({
 });
 export type Attendance = z.infer<typeof attendanceSchema>;
 
+export const saintSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  order: z.string().nullish(),
+  city: z.string().nullish(),
+  note: z.string().nullish(),
+  status: z.string().nullish(),
+  category: z.enum(['sadhu', 'sadhvi']).nullish(),
+  photoVersion: z.string().nullish(),
+});
+export type Saint = z.infer<typeof saintSchema>;
+
 const sanghSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -66,7 +82,7 @@ export const snapshotSchema = z.object({
     registrations: z.array(registrationSchema).default([]),
     attendance: z.array(attendanceSchema).default([]),
     announcements: z.array(z.unknown()).default([]),
-    saints: z.array(z.unknown()).default([]),
+    saints: z.array(saintSchema).default([]),
     sanghs: z.array(sanghSchema).default([]),
   }),
 });

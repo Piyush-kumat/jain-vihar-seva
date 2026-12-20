@@ -1,13 +1,27 @@
 import Text from '../components/AppText';
 import { GoogleMapsButton, PlaceField, RoutePreview } from '../components/WalkingMap';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Keyboard, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
+import {
+  BackHandler,
+  FlatList,
+  Keyboard,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { FlashList } from '@shopify/flash-list';
 import { ListPage, Page } from '../components/Accessible';
 import { AnimatedPressable, hapticError, hapticLight, hapticSelection, hapticSuccess, NoticeBanner } from '../components/motion';
-import { Avatar, EmptyState, Field, PrimaryButton, RoleBadge, SecondaryButton, StatCard, StatusBadge } from '../components/ui';
+import { Avatar, EmptyState, Field, FormField, PrimaryButton, RoleBadge, SecondaryButton, StatCard, StatusBadge } from '../components/ui';
 import { useAppActions, useAppData, useI18n } from '../store/AppContext';
 import { COLORS, FONTS, formatDate, todayISO } from '../theme';
 
@@ -28,6 +42,7 @@ const A11Y_UNCHECKED = Object.freeze({ checked: false });
 
 const mapGet = (col, key) => (col instanceof Map ? col.get(key) : col?.[key]);
 const keyById = r => r.id;
+const saintKeyExtractor = st => String(st.id || st.name);
 const ListRowSeparator = () => <View style={s.listSeparator} />;
 
 const Section = memo(function Section({ step, title, children }) {
@@ -119,36 +134,223 @@ const Stepper = memo(function Stepper({
   );
 });
 
-const SaintChip = memo(function SaintChip({ name, picked, onPick }) {
+const SaintDropdownRow = memo(function SaintDropdownRow({
+  saint,
+  selected,
+  showSep,
+  saintPhotoSource,
+  onSelect,
+}) {
+  const photoSource = useMemo(
+    () => (saint.photoVersion && saintPhotoSource ? saintPhotoSource(saint.id, saint.photoVersion) : null),
+    [saint.id, saint.photoVersion, saintPhotoSource],
+  );
+  const subtitle = [saint.order, saint.city].filter(Boolean).join(' · ');
   const handlePress = useCallback(() => {
     hapticSelection();
-    onPick(name);
-  }, [onPick, name]);
+    onSelect(saint);
+  }, [onSelect, saint]);
 
   return (
     <AnimatedPressable
-      pressScale={0.96}
-      accessibilityRole="button"
-      accessibilityState={picked ? A11Y_SELECTED : A11Y_UNSELECTED}
-      accessibilityLabel={name}
+      pressScale={0.985}
+      accessibilityRole="radio"
+      accessibilityState={selected ? A11Y_CHECKED : A11Y_UNCHECKED}
+      accessibilityLabel={[saint.name, saint.order, saint.city].filter(Boolean).join(', ')}
       onPress={handlePress}
-      style={[s.quickChip, picked && s.quickChipActive]}
+      style={[
+        s.saintOptionRow,
+        showSep && s.saintOptionRowSep,
+        selected && s.saintOptionRowActive,
+      ]}
     >
-      <Text style={[s.quickChipText, picked && s.quickChipTextActive]}>{name}</Text>
+      <Avatar name={saint.name} size={46} color={COLORS.primaryDeep} photoSource={photoSource} />
+      <View style={s.flexCol2}>
+        <Text style={[s.saintRowName, selected && s.saintRowNameActive]}>{saint.name}</Text>
+        {!!subtitle && <Text style={s.saintRowMeta}>{subtitle}</Text>}
+      </View>
+      {selected && (
+        <Ionicons accessible={false} name="checkmark-circle" size={24} color={COLORS.primaryDeep} />
+      )}
     </AnimatedPressable>
+  );
+});
+
+const SaintDropdownModal = memo(function SaintDropdownModal({
+  visible,
+  title,
+  icon,
+  searchPlaceholder,
+  saints,
+  selectedId,
+  selectedName,
+  saintPhotoSource,
+  onSelectSaint,
+  onManualEntry,
+  onClose,
+}) {
+  const { t } = useI18n();
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
+  const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    if (visible) setSearch('');
+  }, [visible]);
+
+  const normalizedSelectedName = String(selectedName || '').trim().toLowerCase();
+
+  const filteredSaints = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return saints;
+    return saints.filter(st => {
+      const hay = [st.name, st.order, st.city, st.note].filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }, [saints, search]);
+
+  const clearSearch = useCallback(() => setSearch(''), []);
+
+  const renderSaint = useCallback(({ item, index }) => {
+    const itemName = String(item.name || '').trim().toLowerCase();
+    const isSelected = Boolean(
+      (selectedId && item.id === selectedId) ||
+      (normalizedSelectedName && itemName === normalizedSelectedName),
+    );
+    return (
+      <SaintDropdownRow
+        saint={item}
+        selected={isSelected}
+        showSep={index > 0}
+        saintPhotoSource={saintPhotoSource}
+        onSelect={onSelectSaint}
+      />
+    );
+  }, [selectedId, normalizedSelectedName, saintPhotoSource, onSelectSaint]);
+
+  const emptyComponent = useMemo(() => (
+    saints.length === 0 ? (
+      <View style={s.modalEmptyWrap}>
+        <EmptyState icon={icon} title={t('no_profiles_title')} body={t('no_profiles_body')} />
+      </View>
+    ) : (
+      <View style={s.modalEmptyWrap}>
+        <Text style={s.modalEmptyText}>{t('no_region')}</Text>
+      </View>
+    )
+  ), [saints.length, icon, t]);
+
+  return (
+    <Modal
+      visible={visible}
+      transparent
+      animationType="slide"
+      statusBarTranslucent
+      onRequestClose={onClose}
+    >
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={s.modalRoot}
+      >
+        <Pressable
+          style={s.modalBackdrop}
+          accessibilityRole="button"
+          accessibilityLabel={t('close')}
+          onPress={onClose}
+        />
+        <View
+          style={[
+            s.modalSheet,
+            {
+              maxHeight: Math.round(height * 0.82),
+              paddingBottom: Math.max(insets.bottom, 16),
+            },
+          ]}
+        >
+          <View style={s.modalHandle} accessible={false} />
+          <View style={s.modalHeader}>
+            <View style={s.saintPanelIcon} accessible={false}>
+              <Ionicons name={icon} size={20} color={COLORS.primaryDeep} />
+            </View>
+            <Text style={s.modalTitle} accessibilityRole="header">{title}</Text>
+            <AnimatedPressable
+              pressScale={0.94}
+              haptic="light"
+              accessibilityRole="button"
+              accessibilityLabel={t('close')}
+              onPress={onClose}
+              style={s.modalCloseBtn}
+            >
+              <Ionicons accessible={false} name="close" size={24} color={COLORS.ink} />
+            </AnimatedPressable>
+          </View>
+
+          {saints.length > 0 && (
+            <View style={s.modalSearchBox}>
+              <Ionicons accessible={false} name="search-outline" size={20} color={COLORS.muted} />
+              <TextInput
+                value={search}
+                onChangeText={setSearch}
+                placeholder={searchPlaceholder}
+                placeholderTextColor="#6b6b6b"
+                allowFontScaling
+                returnKeyType="search"
+                accessibilityLabel={title}
+                style={s.modalSearchInput}
+              />
+              {search.length > 0 && (
+                <AnimatedPressable
+                  pressScale={0.92}
+                  haptic="light"
+                  accessibilityRole="button"
+                  accessibilityLabel={t('close')}
+                  onPress={clearSearch}
+                  style={s.modalSearchClear}
+                >
+                  <Ionicons accessible={false} name="close-circle" size={20} color={COLORS.muted} />
+                </AnimatedPressable>
+              )}
+            </View>
+          )}
+
+          <FlatList
+            data={filteredSaints}
+            keyExtractor={saintKeyExtractor}
+            renderItem={renderSaint}
+            ListEmptyComponent={emptyComponent}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            initialNumToRender={15}
+            style={s.modalList}
+            contentContainerStyle={s.modalListContent}
+          />
+
+          <View style={s.modalFooter}>
+            <SecondaryButton
+              icon="create-outline"
+              title={t('saint_dropdown_custom')}
+              onPress={onManualEntry}
+            />
+          </View>
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 });
 
 const SaintSectionCard = memo(function SaintSectionCard({
   icon,
   title,
+  dropdownTitle,
+  dropdownPlaceholder,
   nameLabel,
   namePlaceholder,
   nameValue,
   onNameChange,
   saints,
-  quickPickHint,
+  saintPhotoSource,
   onQuickPick,
+  active,
   countLabel,
   countValue,
   onCountChange,
@@ -158,7 +360,65 @@ const SaintSectionCard = memo(function SaintSectionCard({
   decDisabled,
   incDisabled,
 }) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const nameInputRef = useRef(null);
+  const focusTimerRef = useRef(null);
+
+  useEffect(() => {
+    if (active === false && modalOpen) setModalOpen(false);
+  }, [active, modalOpen]);
+
+  useEffect(() => () => {
+    if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+  }, []);
+
   const trimmedName = nameValue.trim();
+  const selectedSaint = useMemo(() => {
+    if (!trimmedName || !saints.length) return null;
+    const needle = trimmedName.toLowerCase();
+    return saints.find(st => String(st.name || '').trim().toLowerCase() === needle) || null;
+  }, [saints, trimmedName]);
+
+  const selectedSaintPhotoSource = useMemo(
+    () => (
+      selectedSaint?.photoVersion && saintPhotoSource
+        ? saintPhotoSource(selectedSaint.id, selectedSaint.photoVersion)
+        : null
+    ),
+    [selectedSaint?.id, selectedSaint?.photoVersion, saintPhotoSource],
+  );
+
+  const selectedSubtitle = selectedSaint
+    ? [selectedSaint.order, selectedSaint.city].filter(Boolean).join(' · ')
+    : '';
+
+  const triggerState = useMemo(
+    () => ({ expanded: modalOpen, selected: !!selectedSaint }),
+    [modalOpen, selectedSaint],
+  );
+
+  const openModal = useCallback(() => {
+    Keyboard.dismiss();
+    hapticLight();
+    setModalOpen(true);
+  }, []);
+
+  const closeModal = useCallback(() => setModalOpen(false), []);
+
+  const handleSelectSaint = useCallback(saint => {
+    onQuickPick(saint.name);
+    setModalOpen(false);
+  }, [onQuickPick]);
+
+  const handleManualEntry = useCallback(() => {
+    hapticLight();
+    setModalOpen(false);
+    if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = setTimeout(() => {
+      nameInputRef.current?.focus?.();
+    }, 180);
+  }, []);
+
   return (
     <View style={s.saintPanel}>
       <View style={s.saintPanelHead}>
@@ -167,31 +427,58 @@ const SaintSectionCard = memo(function SaintSectionCard({
         </View>
         <Text style={s.saintPanelTitle} accessibilityRole="header">{title}</Text>
       </View>
-      <Field
+
+      <AnimatedPressable
+        pressScale={0.985}
+        accessibilityRole="button"
+        accessibilityState={triggerState}
+        accessibilityLabel={`${dropdownTitle}: ${selectedSaint ? selectedSaint.name : dropdownPlaceholder}`}
+        onPress={openModal}
+        style={[s.saintDropdownTrigger, selectedSaint && s.saintDropdownTriggerSelected]}
+      >
+        {selectedSaint ? (
+          <Avatar
+            name={selectedSaint.name}
+            size={40}
+            color={COLORS.primaryDeep}
+            photoSource={selectedSaintPhotoSource}
+          />
+        ) : (
+          <View style={s.saintTriggerIcon} accessible={false}>
+            <Ionicons name={icon} size={20} color={COLORS.primaryDeep} />
+          </View>
+        )}
+        <View style={s.flexCol2}>
+          {selectedSaint ? (
+            <>
+              <Text numberOfLines={1} style={s.saintTriggerName}>{selectedSaint.name}</Text>
+              {!!selectedSubtitle && (
+                <Text numberOfLines={1} style={s.saintTriggerSub}>{selectedSubtitle}</Text>
+              )}
+            </>
+          ) : (
+            <Text style={s.saintTriggerPlaceholder}>{dropdownPlaceholder}</Text>
+          )}
+        </View>
+        <Ionicons
+          accessible={false}
+          name="chevron-down"
+          size={22}
+          color={selectedSaint ? COLORS.primaryDeep : COLORS.muted}
+        />
+      </AnimatedPressable>
+
+      <FormField
+        variant="boxed"
+        inputRef={nameInputRef}
         label={nameLabel}
         placeholder={namePlaceholder}
         maxLength={150}
         value={nameValue}
         onChangeText={onNameChange}
+        containerStyle={s.saintNameField}
       />
-      {saints.length > 0 && (
-        <View style={s.quickPickWrap}>
-          <Text style={s.quickPickHint}>{quickPickHint}</Text>
-          <View style={s.quickPickRow}>
-            {saints.map(st => {
-              const picked = trimmedName === String(st.name).trim();
-              return (
-                <SaintChip
-                  key={st.id || st.name}
-                  name={st.name}
-                  picked={picked}
-                  onPick={onQuickPick}
-                />
-              );
-            })}
-          </View>
-        </View>
-      )}
+
       <Stepper
         label={countLabel}
         value={countValue}
@@ -201,6 +488,20 @@ const SaintSectionCard = memo(function SaintSectionCard({
         increaseLabel={increaseLabel}
         decDisabled={decDisabled}
         incDisabled={incDisabled}
+      />
+
+      <SaintDropdownModal
+        visible={modalOpen}
+        title={dropdownTitle}
+        icon={icon}
+        searchPlaceholder={namePlaceholder}
+        saints={saints}
+        selectedId={selectedSaint?.id}
+        selectedName={trimmedName}
+        saintPhotoSource={saintPhotoSource}
+        onSelectSaint={handleSelectSaint}
+        onManualEntry={handleManualEntry}
+        onClose={closeModal}
       />
     </View>
   );
@@ -260,11 +561,17 @@ const MemberViharRow = memo(function MemberViharRow({ item, onPress, t }) {
 export function MemberScreen({ userId, goBack, navigate }) {
   const { t, language } = useI18n();
   const { indexes, userById } = useAppData();
+  const { memberPhotoSource } = useAppActions();
   const { width } = useWindowDimensions();
   const narrow = width < 340;
   const wide = width >= 600;
 
   const member = userById ? userById(userId) : mapGet(indexes?.usersById, userId);
+
+  const memberAvatarSource = useMemo(
+    () => (member?.avatarVersion && memberPhotoSource ? memberPhotoSource(member.id, member.avatarVersion) : null),
+    [member?.id, member?.avatarVersion, memberPhotoSource],
+  );
 
   const joined = useMemo(() => {
     const list = mapGet(indexes?.regsByUser, userId);
@@ -337,7 +644,7 @@ export function MemberScreen({ userId, goBack, navigate }) {
       <View style={s.listHeader}>
         <View style={s.card}>
           <View style={s.memberHead}>
-            <Avatar name={member.name} size={64} color={COLORS.primaryDeep} />
+            <Avatar name={member.name} size={64} color={COLORS.primaryDeep} photoSource={memberAvatarSource} />
             <View style={s.flexCol4}>
               <Text style={s.heading} accessibilityRole="header">{member.name}</Text>
               <Text style={s.body}>{[member.city, member.state].filter(Boolean).join(', ')}</Text>
@@ -361,7 +668,7 @@ export function MemberScreen({ userId, goBack, navigate }) {
         </Text>
       </View>
     );
-  }, [member, joined.length, records.length, t, language]);
+  }, [member, memberAvatarSource, joined.length, records.length, t, language]);
 
   const listEmpty = useMemo(() => (
     <EmptyState
@@ -767,7 +1074,7 @@ const RouteDayCard = memo(function RouteDayCard({
 export function PublishScreen({ active, goBack, onPublished, initial }) {
   const { t, tp, language } = useI18n();
   const { state, indexes, sanghById } = useAppData();
-  const { createVihar, editVihar } = useAppActions();
+  const { createVihar, editVihar, saintPhotoSource } = useAppActions();
   const { width } = useWindowDimensions();
   const narrow = width < 340;
   const wide = width >= 600;
@@ -1268,7 +1575,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     setBusy(false);
     if (result.ok) {
       hapticSuccess();
-      onPublished(result.id);
+      onPublished(result.id, { justPublished: !initial });
     } else {
       hapticError();
       setErrors([result.error || t('val_publish_failed')]);
@@ -1367,13 +1674,16 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
           <SaintSectionCard
             icon="person-outline"
             title={t('sadhu_section_title')}
+            dropdownTitle={t('saint_dropdown_title_sadhu')}
+            dropdownPlaceholder={t('saint_dropdown_placeholder_sadhu')}
             nameLabel={t('sadhu_name_label')}
             namePlaceholder={t('sadhu_name_placeholder')}
             nameValue={form.sadhuName}
             onNameChange={onSadhuNameChange}
             saints={approvedSadhuSaints}
-            quickPickHint={t('sadhu_quick_pick_hint')}
+            saintPhotoSource={saintPhotoSource}
             onQuickPick={onSadhuQuickPick}
+            active={active}
             countLabel={t('sadhu_count_label')}
             countValue={form.sadhuCount}
             onCountChange={onSadhuCountChange}
@@ -1386,13 +1696,16 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
           <SaintSectionCard
             icon="flower-outline"
             title={t('sadhvi_section_title')}
+            dropdownTitle={t('saint_dropdown_title_sadhvi')}
+            dropdownPlaceholder={t('saint_dropdown_placeholder_sadhvi')}
             nameLabel={t('sadhvi_name_label')}
             namePlaceholder={t('sadhvi_name_placeholder')}
             nameValue={form.sadhviName}
             onNameChange={onSadhviNameChange}
             saints={approvedSadhviSaints}
-            quickPickHint={t('sadhvi_quick_pick_hint')}
+            saintPhotoSource={saintPhotoSource}
             onQuickPick={onSadhviQuickPick}
+            active={active}
             countLabel={t('sadhvi_count_label')}
             countValue={form.sadhviCount}
             onCountChange={onSadhviCountChange}
@@ -1582,17 +1895,124 @@ const s = StyleSheet.create({
   dateLabel: { fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: COLORS.ink, marginBottom: 8 },
   dateButton: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 16, paddingVertical: 14, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', borderRadius: 8 },
   dateButtonText: { flex: 1, minWidth: 0, fontFamily: FONTS.regular, fontSize: 18, lineHeight: 24, color: COLORS.ink },
-  saintPanel: { padding: 14, borderRadius: 12, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, gap: 4, marginBottom: 14 },
-  saintPanelHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 10 },
+  saintPanel: { padding: 14, borderRadius: 12, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, gap: 12, marginBottom: 14 },
+  saintPanelHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   saintPanelIcon: { width: 36, height: 36, borderRadius: 18, backgroundColor: COLORS.cream, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' },
   saintPanelTitle: { fontFamily: FONTS.display, fontSize: 20, lineHeight: 26, color: COLORS.ink, flexShrink: 1 },
-  quickPickWrap: { marginTop: -12, marginBottom: 16, gap: 8 },
-  quickPickHint: { fontFamily: FONTS.medium, fontSize: 15, lineHeight: 20, color: COLORS.muted },
-  quickPickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  quickChip: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border },
-  quickChipActive: { backgroundColor: COLORS.primaryDeep, borderColor: COLORS.primaryDeep },
-  quickChipText: { fontFamily: FONTS.medium, fontSize: 15, lineHeight: 20, color: COLORS.ink },
-  quickChipTextActive: { fontFamily: FONTS.bold, color: '#FFFFFF' },
+  saintDropdownTrigger: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 60,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: COLORS.card,
+    borderWidth: 1.5,
+    borderColor: '#c7c7c7',
+  },
+  saintDropdownTriggerSelected: {
+    borderColor: COLORS.primaryDeep,
+    backgroundColor: COLORS.card,
+  },
+  saintTriggerIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: COLORS.cream,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saintTriggerName: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 22, color: COLORS.ink },
+  saintTriggerSub: { fontFamily: FONTS.regular, fontSize: 14, lineHeight: 19, color: COLORS.muted },
+  saintTriggerPlaceholder: { fontFamily: FONTS.medium, fontSize: 16, lineHeight: 22, color: COLORS.muted },
+  saintNameField: { marginBottom: 4 },
+  modalRoot: { flex: 1, justifyContent: 'flex-end' },
+  modalBackdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(26, 18, 13, 0.52)' },
+  modalSheet: {
+    backgroundColor: COLORS.creamLight,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    borderTopWidth: 1,
+    borderColor: COLORS.border,
+    overflow: 'hidden',
+  },
+  modalHandle: {
+    alignSelf: 'center',
+    width: 42,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: COLORS.border,
+    marginTop: 10,
+    marginBottom: 6,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.border,
+  },
+  modalTitle: { flex: 1, minWidth: 0, fontFamily: FONTS.display, fontSize: 21, lineHeight: 27, color: COLORS.ink },
+  modalCloseBtn: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  modalSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 18,
+    marginTop: 12,
+    marginBottom: 8,
+    paddingHorizontal: 14,
+    minHeight: 50,
+    borderRadius: 10,
+    backgroundColor: COLORS.card,
+    borderWidth: 1.5,
+    borderColor: '#c7c7c7',
+  },
+  modalSearchInput: {
+    flex: 1,
+    minHeight: 48,
+    fontFamily: FONTS.regular,
+    fontSize: 17,
+    lineHeight: 22,
+    color: COLORS.ink,
+    paddingVertical: 8,
+  },
+  modalSearchClear: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
+  modalList: { flexGrow: 0, flexShrink: 1 },
+  modalListContent: { paddingHorizontal: 18, paddingVertical: 8 },
+  saintOptionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 68,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: COLORS.card,
+  },
+  saintOptionRowSep: { marginTop: 8 },
+  saintOptionRowActive: {
+    backgroundColor: COLORS.cream,
+    borderWidth: 1.5,
+    borderColor: COLORS.primaryDeep,
+  },
+  saintRowName: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 22, color: COLORS.ink },
+  saintRowNameActive: { color: COLORS.primaryDeep },
+  saintRowMeta: { fontFamily: FONTS.regular, fontSize: 14, lineHeight: 19, color: COLORS.muted },
+  modalEmptyWrap: { paddingVertical: 20 },
+  modalEmptyText: { fontFamily: FONTS.medium, fontSize: 16, lineHeight: 22, color: COLORS.muted, textAlign: 'center' },
+  modalFooter: {
+    paddingHorizontal: 18,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    backgroundColor: COLORS.creamLight,
+  },
   stepperWrap: { marginBottom: 4 },
   stepperRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   stepperBtn: { minWidth: 56, minHeight: 56, borderRadius: 8, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', alignItems: 'center', justifyContent: 'center' },

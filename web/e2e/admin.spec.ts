@@ -70,6 +70,7 @@ type Vihar = {
   distanceKm?: number | null;
   createdBy?: string | null;
   photoVersion?: string | null;
+  completedAt?: string | null;
   sadhuName?: string | null;
   sadhuCount?: number | null;
   sadhviName?: string | null;
@@ -173,6 +174,7 @@ type MockOptions = {
   photos?: Record<string, { mime: string; bytes: Buffer }>;
   loginError?: { status: number; message: string };
   deleteError?: { status: number; message: string };
+  completeError?: { status: number; message: string };
   removeError?: { status: number; message: string };
   withdrawError?: { status: number; message: string };
   photoUploadError?: { status: number; message: string };
@@ -185,6 +187,7 @@ type MockApi = {
     stateCalls: number;
     logoutCalls: number;
     deleteCalls: Array<{ viharId: string; authorization: string | null }>;
+    completeCalls: Array<{ viharId: string; completed: boolean; authorization: string | null }>;
     removeCalls: Array<{ viharId: string; userId: string; authorization: string | null }>;
     withdrawCalls: Array<{ viharId: string; authorization: string | null }>;
     photoUploadCalls: Array<{ viharId: string; dataUrl: string; authorization: string | null }>;
@@ -221,6 +224,7 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> 
       stateCalls: 0,
       logoutCalls: 0,
       deleteCalls: [],
+      completeCalls: [],
       removeCalls: [],
       withdrawCalls: [],
       photoUploadCalls: [],
@@ -335,6 +339,28 @@ async function mockApi(page: Page, options: MockOptions = {}): Promise<MockApi> 
       mock.state.registrations = mock.state.registrations.filter(reg => reg.viharId !== body.viharId);
       mock.state.attendance = mock.state.attendance.filter(att => att.viharId !== body.viharId);
       return route.fulfill(json(200, mock.snapshot()));
+    }
+
+    if (path === '/vihars/complete' && method === 'POST') {
+      const body = request.postDataJSON() as { viharId: string; completed: boolean };
+      mock.state.completeCalls.push({
+        viharId: body.viharId,
+        completed: Boolean(body.completed),
+        authorization,
+      });
+      if (options.completeError) {
+        return route.fulfill(json(options.completeError.status, { error: options.completeError.message }));
+      }
+      const today = new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10);
+      mock.state.vihars = mock.state.vihars.map(vihar => {
+        if (vihar.id !== body.viharId) return vihar;
+        if (body.completed) {
+          return { ...vihar, status: 'completed', completedAt: '2026-12-20T10:00:00Z' };
+        }
+        const status = vihar.endDate < today ? 'completed' : vihar.startDate <= today ? 'active' : 'planned';
+        return { ...vihar, status, completedAt: null };
+      });
+      return route.fulfill(json(200, { ...mock.snapshot(), id: body.viharId }));
     }
 
     if (path === '/register/remove' && method === 'POST') {
@@ -1047,5 +1073,85 @@ test.describe('Admin console', () => {
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow, 'page overflows horizontally while status toast is visible').toBeLessThanOrEqual(0);
+  });
+
+  test('copies a Vihar share link from both the row and dialog with a toast notification', async ({ page }) => {
+    await page.addInitScript(() => {
+      const copied: string[] = [];
+      (window as unknown as { __copiedLinks?: string[] }).__copiedLinks = copied;
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: {
+          writeText: async (text: string) => {
+            copied.push(text);
+          },
+        },
+      });
+    });
+
+    await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Copy Share Link for Sunrise Yatra' }).click();
+    await expect(page.getByRole('status')).toContainText('Share link copied for “Sunrise Yatra”.');
+
+    await viharRow(page, 'Monsoon Padyatra').getByRole('button', { name: 'Manage sevaks for Monsoon Padyatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Monsoon Padyatra' });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Copy Share Link for Monsoon Padyatra' }).click();
+    await expect(page.getByRole('status')).toContainText('Share link copied for “Monsoon Padyatra”.');
+
+    const copied = await page.evaluate(() => (window as unknown as { __copiedLinks?: string[] }).__copiedLinks ?? []);
+    expect(copied).toEqual([
+      'https://vihar-hub-api.vihar-hub.workers.dev/v/v-1',
+      'https://vihar-hub-api.vihar-hub.workers.dev/v/v-2',
+    ]);
+  });
+
+  test('lets admins mark an active/planned Vihar done and reopen it before endDate', async ({ page }) => {
+    const mock = await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    const sunriseRow = viharRow(page, 'Sunrise Yatra');
+    const winterRow = viharRow(page, 'Winter Sangh');
+
+    // Naturally ended Vihar has neither Mark Done nor Reopen.
+    await expect(winterRow.getByRole('button', { name: /Mark Done/ })).toHaveCount(0);
+    await expect(winterRow.getByRole('button', { name: /Reopen/ })).toHaveCount(0);
+
+    // Mark active Vihar done -> immediately switches to Completed and reveals Reopen.
+    await sunriseRow.getByRole('button', { name: 'Mark Done: Sunrise Yatra' }).click();
+    await expect(page.getByRole('status')).toContainText('“Sunrise Yatra” was marked done.');
+    await expect(sunriseRow).toContainText('Completed');
+    await expect(sunriseRow.getByRole('button', { name: 'Reopen Sunrise Yatra' })).toBeVisible();
+    expect(mock.state.completeCalls).toEqual([
+      { viharId: 'v-1', completed: true, authorization: `Bearer ${TOKEN}` },
+    ]);
+
+    // Reopen manually completed Vihar -> returns to Active and restores Mark Done.
+    await sunriseRow.getByRole('button', { name: 'Reopen Sunrise Yatra' }).click();
+    await expect(page.getByRole('status')).toContainText('“Sunrise Yatra” was reopened.');
+    await expect(sunriseRow).toContainText('Active');
+    await expect(sunriseRow.getByRole('button', { name: 'Mark Done: Sunrise Yatra' })).toBeVisible();
+    expect(mock.state.completeCalls).toEqual([
+      { viharId: 'v-1', completed: true, authorization: `Bearer ${TOKEN}` },
+      { viharId: 'v-1', completed: false, authorization: `Bearer ${TOKEN}` },
+    ]);
+  });
+
+  test('hides Mark Done and Reopen controls for non-admin accounts', async ({ page }) => {
+    await mockApi(page, { userId: 'u-seva' });
+    await page.goto('/');
+    await signIn(page, '9876500001', 'seva-password');
+
+    await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Mark Done/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Reopen/ })).toHaveCount(0);
+    // Non-admins can still copy share links.
+    await expect(
+      viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Copy Share Link for Sunrise Yatra' }),
+    ).toBeVisible();
   });
 });

@@ -435,3 +435,42 @@ test('Member withdrawal and admin participant removal enforce parity rules and s
   assert.equal((await h.call('register/remove', stateAdmin.token, { viharId: 'planned', userId: 'admin1' }, 400)).error,
     'The organiser cannot be removed from their own Vihar.');
 });
+
+test('Admin Vihar completion persists across restarts, blocks participation, and respects end-date reopen rule', async t => {
+  const today = istToday();
+  const h = harness(t, seedDb({
+    vihars: [
+      mkVihar('active-v', { startDate: today, endDate: plusDays(today, 1) }),
+      mkVihar('past-v', { startDate: plusDays(today, -3), endDate: plusDays(today, -1), status: 'completed' }),
+    ],
+  }));
+  await h.start();
+  const admin = await h.call('login', null, { mobile: '9000000001', pin: '111111' });
+  const member = await h.call('login', null, { mobile: '9000000002', pin: '333333' });
+
+  await h.call('vihars/complete', member.token, { viharId: 'active-v' }, 403);
+  const done = await h.call('vihars/complete', admin.token, { viharId: 'active-v' });
+  const doneRow = done.state.vihars.find(v => v.id === 'active-v');
+  assert.equal(doneRow.status, 'completed');
+  assert.ok(doneRow.completedAt);
+
+  // Blocked while explicitly completed
+  await h.call('register', member.token, { viharId: 'active-v' }, 400);
+  await h.call('attendance', admin.token, { viharId: 'active-v' }, 400);
+  await h.call('attendance/admin', admin.token, { viharId: 'active-v', userId: 'admin1', present: true }, 400);
+
+  // Survives restart
+  await h.stop();
+  await h.start();
+  const persisted = await h.call('state', member.token);
+  const persistedRow = persisted.state.vihars.find(v => v.id === 'active-v');
+  assert.equal(persistedRow.status, 'completed');
+  assert.ok(persistedRow.completedAt);
+
+  // Reopen active Vihar via parameterized path, refuse past-date Vihar
+  await h.call('vihars/past-v/complete', admin.token, { completed: false }, 400);
+  const reopened = await h.call('vihars/active-v/complete', admin.token, { completed: false });
+  assert.equal(reopened.state.vihars.find(v => v.id === 'active-v').status, 'active');
+  assert.equal(reopened.state.vihars.find(v => v.id === 'active-v').completedAt, null);
+  await h.call('register', member.token, { viharId: 'active-v' });
+});

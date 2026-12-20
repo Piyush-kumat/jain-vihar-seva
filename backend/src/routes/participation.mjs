@@ -18,7 +18,7 @@ participationRoutes.post('/register', requireAuth, jsonBody(), async c => {
   const viharId = fieldId(body.viharId);
   const v = await measure(c, 'db', () =>
     sql(
-      "SELECT id, start_date FROM vihars WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled' AND end_date >= ?",
+      "SELECT id, start_date FROM vihars WHERE id = ? AND approval_status = 'approved' AND status NOT IN ('cancelled', 'completed') AND completed_at IS NULL AND end_date >= ?",
       viharId,
       today,
     ).first(),
@@ -42,7 +42,7 @@ participationRoutes.post('/register/withdraw', requireAuth, jsonBody(), async c 
   const [viharRes, regRes, verifiedRes] = await measure(c, 'db', () =>
     db.batch([
       sql(
-        "SELECT id, created_by FROM vihars WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled' AND end_date >= ?",
+        "SELECT id, created_by FROM vihars WHERE id = ? AND approval_status = 'approved' AND status NOT IN ('cancelled', 'completed') AND completed_at IS NULL AND end_date >= ?",
         viharId,
         today,
       ),
@@ -86,7 +86,7 @@ participationRoutes.post(
     const [viharRes, regRes] = await measure(c, 'db', () =>
       db.batch([
         sql(
-          "SELECT id, end_date, created_by FROM vihars WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled'",
+          "SELECT id, end_date, status, completed_at, created_by FROM vihars WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled'",
           viharId,
         ),
         sql('SELECT 1 FROM registrations WHERE vihar_id = ? AND user_id = ?', viharId, targetId),
@@ -94,7 +94,7 @@ participationRoutes.post(
     );
     const v = viharRes.results[0];
     check(v, 'Vihar not found.', 404);
-    check(v.end_date >= today, 'This Vihar is no longer open.');
+    check(v.end_date >= today && v.status !== 'completed' && !v.completed_at, 'This Vihar is no longer open.');
     check(v.created_by !== targetId, 'The organiser cannot be removed from their own Vihar.');
     check(regRes.results[0], 'This member is not registered for this Vihar.', 404);
 
@@ -119,7 +119,7 @@ participationRoutes.post('/attendance', requireAuth, jsonBody(), async c => {
   const [viharRes, regRes] = await measure(c, 'db', () =>
     db.batch([
       sql(
-        "SELECT id, start_date FROM vihars WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled' AND end_date >= ?",
+        "SELECT id, start_date FROM vihars WHERE id = ? AND approval_status = 'approved' AND status NOT IN ('cancelled', 'completed') AND completed_at IS NULL AND end_date >= ?",
         viharId,
         today,
       ),
@@ -156,7 +156,8 @@ participationRoutes.post(
       db.batch([
         sql(
           `SELECT id FROM vihars
-           WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled'
+           WHERE id = ? AND approval_status = 'approved' AND status NOT IN ('cancelled', 'completed')
+             AND completed_at IS NULL
              AND start_date <= ? AND end_date >= ?`,
           id,
           today,
