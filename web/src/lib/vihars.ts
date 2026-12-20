@@ -15,6 +15,14 @@ export function canManageParticipants(role: string): boolean {
   return role === 'Super Admin' || role === 'State Admin';
 }
 
+export function countRegistrationsByVihar(registrations: Registration[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const registration of registrations) {
+    counts.set(registration.viharId, (counts.get(registration.viharId) ?? 0) + 1);
+  }
+  return counts;
+}
+
 export function participantsFor(
   vihar: Vihar,
   registrations: Registration[],
@@ -72,9 +80,19 @@ export function statusOf(vihar: Vihar, today = indiaToday()): ViharStatus {
   return 'planned';
 }
 
-export function participantCount(vihar: Vihar, registrations: Registration[]): number {
+export function participantCount(
+  vihar: Vihar,
+  registrationsOrCounts: Registration[] | ReadonlyMap<string, number>,
+): number {
   if (typeof vihar.participants === 'number') return vihar.participants;
-  return registrations.filter(registration => registration.viharId === vihar.id).length;
+  if (!Array.isArray(registrationsOrCounts)) {
+    return registrationsOrCounts.get(vihar.id) ?? 0;
+  }
+  let count = 0;
+  for (const registration of registrationsOrCounts) {
+    if (registration.viharId === vihar.id) count += 1;
+  }
+  return count;
 }
 
 export function routeOf(vihar: Vihar): string {
@@ -123,8 +141,9 @@ export function filterVihars(
   { query, status }: { query: string; status: StatusFilter },
 ): Vihar[] {
   const needle = query.trim().toLowerCase();
+  const today = indiaToday();
   return vihars.filter(vihar => {
-    if (status !== 'all' && statusOf(vihar) !== status) return false;
+    if (status !== 'all' && statusOf(vihar, today) !== status) return false;
     if (!needle) return true;
     return [
       vihar.title,
@@ -142,11 +161,17 @@ export type ViharSummary = Record<ViharStatus, number> & {
   participants: number;
 };
 
-export function summarize(vihars: Vihar[], registrations: Registration[]): ViharSummary {
+export function summarize(
+  vihars: Vihar[],
+  registrations: Registration[],
+  registrationCounts?: ReadonlyMap<string, number>,
+): ViharSummary {
   const summary: ViharSummary = { total: vihars.length, active: 0, planned: 0, completed: 0, participants: 0 };
+  const today = indiaToday();
+  const counts = registrationCounts ?? countRegistrationsByVihar(registrations);
   for (const vihar of vihars) {
-    summary[statusOf(vihar)] += 1;
-    summary.participants += participantCount(vihar, registrations);
+    summary[statusOf(vihar, today)] += 1;
+    summary.participants += participantCount(vihar, counts);
   }
   return summary;
 }

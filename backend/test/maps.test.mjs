@@ -1,28 +1,23 @@
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.mjs';
 import { day } from '../src/rules.mjs';
 import { USER_AGENT, cleanPlaceLabel, decodePolyline6, haversineKm, simplifyLine } from '../src/maps.mjs';
 
-const ALL_MIGRATIONS = [
-  '0001_initial',
-  '0002_vihar_hub',
-  '0003_profile',
-  '0004_better_auth',
-  '0005_vihar_photo',
-  '0006_geo_cache',
-  '0007_vihar_sadhu_slot',
-  '0008_vihar_sadhvi',
-];
+const MIGRATIONS_DIR = new URL('../migrations/', import.meta.url);
+const ALL_MIGRATIONS = readdirSync(MIGRATIONS_DIR)
+  .filter(file => file.endsWith('.sql'))
+  .sort()
+  .map(file => file.slice(0, -4));
 
 function createHarness(t, { includeGeoCache = true } = {}) {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   const migrations = includeGeoCache ? ALL_MIGRATIONS : ALL_MIGRATIONS.filter(m => m !== '0006_geo_cache');
   for (const name of migrations) {
-    db.exec(readFileSync(new URL('../migrations/' + name + '.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL(name + '.sql', MIGRATIONS_DIR), 'utf8'));
   }
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
@@ -165,10 +160,27 @@ test('/maps/* requires authentication and enforces HTTP methods', async t => {
   }
 
   const user = await signup();
-  assert.equal((await req('/maps/search?q=Pune', { method: 'POST', body: {}, token: user.token })).status, 405);
-  assert.equal((await req('/maps/reverse?lat=18.52&lon=73.85', { method: 'POST', body: {}, token: user.token })).status, 405);
-  assert.equal((await req('/maps/resolve-url', { method: 'GET', token: user.token })).status, 405);
-  assert.equal((await req('/maps/route', { method: 'GET', token: user.token })).status, 405);
+  const m1 = await req('/maps/search?q=Pune', { method: 'POST', body: {}, token: user.token });
+  assert.equal(m1.status, 405);
+  assert.equal(m1.data.error, 'Method not allowed.');
+  assert.equal(m1.res.headers.get('allow'), 'GET');
+
+  const m2 = await req('/maps/reverse?lat=18.52&lon=73.85', { method: 'POST', body: {}, token: user.token });
+  assert.equal(m2.status, 405);
+  assert.equal(m2.res.headers.get('allow'), 'GET');
+
+  const m3 = await req('/maps/resolve-url', { method: 'GET', token: user.token });
+  assert.equal(m3.status, 405);
+  assert.equal(m3.res.headers.get('allow'), 'POST');
+
+  const m4 = await req('/maps/route', { method: 'GET', token: user.token });
+  assert.equal(m4.status, 405);
+  assert.equal(m4.res.headers.get('allow'), 'POST');
+
+  // 405 is checked BEFORE auth and body parsing
+  const unauthWrongMethod = await req('/maps/search?q=Pune', { method: 'POST', body: {} });
+  assert.equal(unauthWrongMethod.status, 405);
+  assert.equal(unauthWrongMethod.res.headers.get('allow'), 'GET');
 });
 
 test('/maps/search: Nominatim, Photon fallback, Open-Meteo fallback, Sangh boost, cache, dedup & truncation', async t => {

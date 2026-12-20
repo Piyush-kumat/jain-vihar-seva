@@ -543,6 +543,8 @@ test.describe('Admin console', () => {
 
     await expect(dialog.getByRole('alert')).toHaveText('Could not delete right now.');
     await expect(dialog).toBeVisible();
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(dialog).toHaveCount(0);
     await expect(viharRow(page, 'Sunrise Yatra')).toBeVisible();
     expect(mock.state.deleteCalls).toHaveLength(1);
   });
@@ -1007,5 +1009,43 @@ test.describe('Admin console', () => {
     await expect(dialog).toBeVisible();
     await expect(dialog.locator('p', { hasText: 'Sadhu Ji: Muni Shri Praman Sagar Ji · 1 Sadhu' })).toBeVisible();
     await expect(dialog).not.toContainText('Sadhvi Ji:');
+  });
+
+  test('supports ArrowLeft/ArrowRight keyboard tab navigation and keeps status toasts within viewport bounds', async ({ page }) => {
+    await mockApi(page);
+    await page.goto('/');
+    await signIn(page);
+
+    await viharRow(page, 'Sunrise Yatra').getByRole('button', { name: 'Manage sevaks for Sunrise Yatra' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Sunrise Yatra' });
+    await expect(dialog).toBeVisible();
+
+    const sevaksTab = dialog.getByRole('tab', { name: /Sevaks/i });
+    const photoTab = dialog.getByRole('tab', { name: /Group photo/i });
+    await sevaksTab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(photoTab).toHaveAttribute('aria-selected', 'true');
+    await expect(dialog).toContainText('Choose an image or press Ctrl+V / Cmd+V to paste a photo');
+
+    await page.keyboard.press('ArrowLeft');
+    await expect(sevaksTab).toHaveAttribute('aria-selected', 'true');
+
+    await dialog.getByRole('button', { name: 'Remove Rohan Mehta' }).click();
+    await dialog.getByRole('button', { name: 'Confirm remove' }).click();
+
+    const toastStatus = page.getByRole('status');
+    await expect(toastStatus).toContainText('“Rohan Mehta” was removed from “Sunrise Yatra”.');
+
+    const viewport = page.viewportSize();
+    const toastBox = await toastStatus.boundingBox();
+    expect(viewport).not.toBeNull();
+    expect(toastBox).not.toBeNull();
+    if (viewport && toastBox) {
+      expect(toastBox.x).toBeGreaterThanOrEqual(0);
+      expect(toastBox.x + toastBox.width).toBeLessThanOrEqual(viewport.width + 1);
+    }
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, 'page overflows horizontally while status toast is visible').toBeLessThanOrEqual(0);
   });
 });

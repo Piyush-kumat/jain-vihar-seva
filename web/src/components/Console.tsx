@@ -1,10 +1,12 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { api, ApiError } from '../api/client';
-import { snapshotKey } from '../api/keys';
-import type { Vihar } from '../api/schemas';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { api, ApiError, clearStateCache } from '../api/client';
+import { snapshotKey, viharPhotoPrefix } from '../api/keys';
+import type { Attendance, Registration, Snapshot, User, Vihar } from '../api/schemas';
+import { dismissNotifications, notifySuccess } from '../lib/notify';
 import {
   canManageParticipants,
+  countRegistrationsByVihar,
   filterVihars,
   formatDates,
   formatSadhuSummary,
@@ -15,14 +17,27 @@ import {
   routeOf,
   statusOf,
   summarize,
+  type Participant,
   type StatusFilter,
 } from '../lib/vihars';
 import { useSession, type Session } from '../session';
 import { Brand } from './Brand';
-import DeleteDialog from './DeleteDialog';
-import ParticipantsDialog from './ParticipantsDialog';
 import StatusPill from './StatusPill';
 import { AlertIcon, LockIcon, LogoutIcon, RefreshIcon, SearchIcon, TrashIcon, UsersIcon } from './icons';
+
+const loadDeleteDialog = () => import('./DeleteDialog');
+const loadParticipantsDialog = () => import('./ParticipantsDialog');
+
+const DeleteDialog = lazy(loadDeleteDialog);
+const ParticipantsDialog = lazy(loadParticipantsDialog);
+
+const EMPTY_VIHARS: Vihar[] = [];
+const EMPTY_REGISTRATIONS: Registration[] = [];
+const EMPTY_ATTENDANCE: Attendance[] = [];
+const EMPTY_USERS: User[] = [];
+const EMPTY_SANGHS: Snapshot['state']['sanghs'] = [];
+const EMPTY_PARTICIPANTS: Participant[] = [];
+const SKELETON_ROWS = [0, 1, 2, 3] as const;
 
 function initials(name: string): string {
   const letters = name
@@ -34,96 +49,208 @@ function initials(name: string): string {
   return letters || 'A';
 }
 
-function Stat({ label, value, hint, accent = false }: { label: string; value: number; hint: string; accent?: boolean }) {
+function withoutRegistration(snapshot: Snapshot, viharId: string, userId: string): Snapshot {
+  const nextRegistrations = snapshot.state.registrations.filter(
+    reg => !(reg.viharId === viharId && reg.userId === userId),
+  );
+  const removed = nextRegistrations.length < snapshot.state.registrations.length;
+  const nextAttendance = snapshot.state.attendance.filter(
+    att => !(att.viharId === viharId && att.userId === userId),
+  );
+  const nextVihars = removed
+    ? snapshot.state.vihars.map(vihar =>
+        vihar.id === viharId && typeof vihar.participants === 'number'
+          ? { ...vihar, participants: Math.max(0, vihar.participants - 1) }
+          : vihar,
+      )
+    : snapshot.state.vihars;
+
+  return {
+    ...snapshot,
+    state: {
+      ...snapshot.state,
+      vihars: nextVihars,
+      registrations: nextRegistrations,
+      attendance: nextAttendance,
+    },
+  };
+}
+
+function withoutPhoto(snapshot: Snapshot, viharId: string): Snapshot {
+  return {
+    ...snapshot,
+    state: {
+      ...snapshot.state,
+      vihars: snapshot.state.vihars.map(vihar =>
+        vihar.id === viharId ? { ...vihar, photoVersion: null } : vihar,
+      ),
+    },
+  };
+}
+
+function Stat({
+  label,
+  value,
+  hint,
+  accent = false,
+  loading = false,
+}: {
+  label: string;
+  value: number;
+  hint: string;
+  accent?: boolean;
+  loading?: boolean;
+}) {
   return (
     <div
-      className={`rounded-2xl border p-3.5 sm:p-4 ${
+      className={`min-w-0 rounded-2xl border p-3.5 sm:p-4 ${
         accent ? 'border-brand/25 bg-gradient-to-br from-white to-cream-deep' : 'border-line bg-white'
       }`}
     >
-      <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-faint">{label}</p>
-      <p className={`mt-2 font-display text-[26px] leading-none tabular-nums ${accent ? 'text-brand-deep' : 'text-ink'}`}>
-        {value}
-      </p>
-      <p className="mt-1.5 text-[11.5px] text-faint">{hint}</p>
+      <p className="truncate text-[11px] font-bold uppercase tracking-[0.14em] text-faint">{label}</p>
+      {loading ? (
+        <div className="skeleton mt-2 h-[26px] w-14 rounded-md" aria-hidden="true" />
+      ) : (
+        <p className={`mt-2 font-display text-[26px] leading-none tabular-nums ${accent ? 'text-brand-deep' : 'text-ink'}`}>
+          {value}
+        </p>
+      )}
+      <p className="mt-1.5 truncate text-[11.5px] text-faint">{hint}</p>
     </div>
   );
+}
+
+function DialogSuspenseFallback({ open }: { open: boolean }) {
+  if (!open) return null;
+  return <div className="fixed inset-0 z-50 bg-ink/25 backdrop-blur-[2px]" aria-hidden="true" />;
 }
 
 export default function Console({ session }: { session: Session }) {
   const { clear } = useSession();
   const queryClient = useQueryClient();
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [status, setStatus] = useState<StatusFilter>('all');
   const [pendingDelete, setPendingDelete] = useState<Vihar | null>(null);
+  const [deleteMounted, setDeleteMounted] = useState(false);
   const [activeRosterViharId, setActiveRosterViharId] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [rosterMounted, setRosterMounted] = useState(false);
 
   const snapshotQuery = useQuery({
     queryKey: snapshotKey,
     queryFn: () => api.fetchState(session.token),
+    placeholderData: keepPreviousData,
     refetchInterval: 30_000,
     retry: (count, error) => !(error instanceof ApiError && error.status === 401) && count < 2,
   });
 
   const remove = useMutation({
     mutationFn: ({ id }: { id: string; title: string }) => api.deleteVihar(session.token, id),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: snapshotKey });
+    },
     onSuccess: (data, variables) => {
       queryClient.setQueryData(snapshotKey, data);
+      queryClient.removeQueries({ queryKey: viharPhotoPrefix(variables.id) });
       setPendingDelete(null);
       setActiveRosterViharId(current => (current === variables.id ? null : current));
-      setNotice(`“${variables.title}” was deleted.`);
+      notifySuccess(`“${variables.title}” was deleted.`);
     },
   });
 
   const removeParticipant = useMutation({
     mutationFn: ({ viharId, userId }: { viharId: string; viharTitle: string; userId: string; userName: string }) =>
       api.removeParticipant(session.token, viharId, userId),
+    onMutate: async variables => {
+      await queryClient.cancelQueries({ queryKey: snapshotKey });
+      const previous = queryClient.getQueryData<Snapshot>(snapshotKey);
+      if (previous) {
+        queryClient.setQueryData(snapshotKey, withoutRegistration(previous, variables.viharId, variables.userId));
+      }
+      return { previous };
+    },
+    onError: (_error, _variables, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(snapshotKey, context.previous);
+      }
+    },
     onSuccess: (data, variables) => {
       queryClient.setQueryData(snapshotKey, data);
-      setNotice(`“${variables.userName}” was removed from “${variables.viharTitle}”.`);
+      notifySuccess(`“${variables.userName}” was removed from “${variables.viharTitle}”.`);
     },
   });
 
   const withdraw = useMutation({
     mutationFn: ({ viharId }: { viharId: string; viharTitle: string }) =>
       api.withdrawRegistration(session.token, viharId),
+    onMutate: async variables => {
+      await queryClient.cancelQueries({ queryKey: snapshotKey });
+      const previous = queryClient.getQueryData<Snapshot>(snapshotKey);
+      if (previous) {
+        queryClient.setQueryData(
+          snapshotKey,
+          withoutRegistration(previous, variables.viharId, previous.currentUserId),
+        );
+      }
+      return { previous };
+    },
+    onError: (_error, _variables, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(snapshotKey, context.previous);
+      }
+    },
     onSuccess: (data, variables) => {
       queryClient.setQueryData(snapshotKey, data);
-      setNotice(`You withdrew from “${variables.viharTitle}”.`);
+      notifySuccess(`You withdrew from “${variables.viharTitle}”.`);
     },
   });
 
   const uploadPhoto = useMutation({
     mutationFn: ({ viharId, dataUrl }: { viharId: string; viharTitle: string; dataUrl: string }) =>
       api.uploadViharPhoto(session.token, viharId, dataUrl),
+    onMutate: async () => {
+      await queryClient.cancelQueries({ queryKey: snapshotKey });
+    },
     onSuccess: (data, variables) => {
       queryClient.setQueryData(snapshotKey, data);
-      setNotice(`Group photo updated for “${variables.viharTitle}”.`);
+      notifySuccess(`Group photo updated for “${variables.viharTitle}”.`);
     },
   });
 
   const removePhoto = useMutation({
     mutationFn: ({ viharId }: { viharId: string; viharTitle: string }) =>
       api.removeViharPhoto(session.token, viharId),
+    onMutate: async variables => {
+      await queryClient.cancelQueries({ queryKey: snapshotKey });
+      const previous = queryClient.getQueryData<Snapshot>(snapshotKey);
+      if (previous) {
+        queryClient.setQueryData(snapshotKey, withoutPhoto(previous, variables.viharId));
+      }
+      return { previous };
+    },
+    onError: (_error, _variables, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(snapshotKey, context.previous);
+      }
+    },
     onSuccess: (data, variables) => {
       queryClient.setQueryData(snapshotKey, data);
-      setNotice(`Group photo removed from “${variables.viharTitle}”.`);
+      queryClient.removeQueries({ queryKey: viharPhotoPrefix(variables.viharId) });
+      notifySuccess(`Group photo removed from “${variables.viharTitle}”.`);
     },
   });
+
+  const resetSessionState = useCallback(() => {
+    clearStateCache(session.token);
+    dismissNotifications();
+    queryClient.clear();
+    clear();
+  }, [session.token, queryClient, clear]);
 
   const signOut = useMutation({
     mutationFn: () => api.logout(session.token),
-    onSettled: () => {
-      queryClient.clear();
-      clear();
-    },
+    onSettled: resetSessionState,
   });
-
-  const handleSessionExpired = useCallback(() => {
-    queryClient.clear();
-    clear();
-  }, [queryClient, clear]);
 
   const expired =
     (snapshotQuery.error instanceof ApiError && snapshotQuery.error.status === 401) ||
@@ -135,27 +262,32 @@ export default function Console({ session }: { session: Session }) {
 
   useEffect(() => {
     if (!expired) return;
-    handleSessionExpired();
-  }, [expired, handleSessionExpired]);
-
-  useEffect(() => {
-    if (!notice) return;
-    const timer = setTimeout(() => setNotice(null), 5000);
-    return () => clearTimeout(timer);
-  }, [notice]);
+    resetSessionState();
+  }, [expired, resetSessionState]);
 
   const snapshot = snapshotQuery.data;
-  const vihars = snapshot?.state.vihars ?? [];
-  const registrations = snapshot?.state.registrations ?? [];
-  const attendance = snapshot?.state.attendance ?? [];
-  const users = snapshot?.state.users ?? [];
-  const sanghs = snapshot?.state.sanghs ?? [];
+  const vihars = snapshot?.state.vihars ?? EMPTY_VIHARS;
+  const registrations = snapshot?.state.registrations ?? EMPTY_REGISTRATIONS;
+  const attendance = snapshot?.state.attendance ?? EMPTY_ATTENDANCE;
+  const users = snapshot?.state.users ?? EMPTY_USERS;
+  const sanghs = snapshot?.state.sanghs ?? EMPTY_SANGHS;
   const user = users.find(candidate => candidate.id === snapshot?.currentUserId) ?? session.user;
   const isSuperAdmin = user.role === 'Super Admin';
   const canManage = canManageParticipants(user.role);
+  const isInitialLoading = snapshotQuery.isPending;
 
-  const summary = useMemo(() => summarize(vihars, registrations), [vihars, registrations]);
-  const visible = useMemo(() => filterVihars(vihars, { query, status }), [vihars, query, status]);
+  const registrationCounts = useMemo(
+    () => countRegistrationsByVihar(registrations),
+    [registrations],
+  );
+  const summary = useMemo(
+    () => summarize(vihars, registrations, registrationCounts),
+    [vihars, registrations, registrationCounts],
+  );
+  const visible = useMemo(
+    () => filterVihars(vihars, { query: deferredQuery, status }),
+    [vihars, deferredQuery, status],
+  );
 
   const activeRosterVihar = useMemo(
     () => vihars.find(vihar => vihar.id === activeRosterViharId) ?? null,
@@ -163,7 +295,7 @@ export default function Console({ session }: { session: Session }) {
   );
 
   const activeParticipants = useMemo(
-    () => (activeRosterVihar ? participantsFor(activeRosterVihar, registrations, users, attendance) : []),
+    () => (activeRosterVihar ? participantsFor(activeRosterVihar, registrations, users, attendance) : EMPTY_PARTICIPANTS),
     [activeRosterVihar, registrations, users, attendance],
   );
 
@@ -207,6 +339,12 @@ export default function Console({ session }: { session: Session }) {
     resetRemovePhoto();
   }, [resetRemoveParticipant, resetWithdraw, resetUploadPhoto, resetRemovePhoto]);
 
+  const openDeleteDialog = (vihar: Vihar) => {
+    remove.reset();
+    setDeleteMounted(true);
+    setPendingDelete(vihar);
+  };
+
   const closeDialog = () => {
     if (remove.isPending) return;
     setPendingDelete(null);
@@ -215,6 +353,7 @@ export default function Console({ session }: { session: Session }) {
 
   const openRosterDialog = (viharId: string) => {
     clearRosterErrors();
+    setRosterMounted(true);
     setActiveRosterViharId(viharId);
   };
 
@@ -222,6 +361,14 @@ export default function Console({ session }: { session: Session }) {
     if (rosterBusy || photoBusy) return;
     setActiveRosterViharId(null);
     clearRosterErrors();
+  };
+
+  const prefetchDelete = () => {
+    if (isSuperAdmin) void loadDeleteDialog();
+  };
+
+  const prefetchRoster = () => {
+    void loadParticipantsDialog();
   };
 
   const uploadPhotoMutate = uploadPhoto.mutate;
@@ -249,10 +396,10 @@ export default function Console({ session }: { session: Session }) {
       <header className="sticky top-0 z-30 border-b border-line/70 bg-cream-light/85 backdrop-blur">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-5">
           <Brand />
-          <div className="flex items-center gap-2 sm:gap-3">
-            <div className="hidden text-right sm:block">
-              <p className="text-[13px] font-semibold leading-tight text-ink">{user.name}</p>
-              <p className="text-[11px] text-faint">{user.role}</p>
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <div className="hidden min-w-0 text-right sm:block">
+              <p className="truncate text-[13px] font-semibold leading-tight text-ink">{user.name}</p>
+              <p className="truncate text-[11px] text-faint">{user.role}</p>
             </div>
             <span
               className="grid size-9 shrink-0 place-items-center rounded-full bg-ink text-[11px] font-bold text-white"
@@ -264,9 +411,9 @@ export default function Console({ session }: { session: Session }) {
               type="button"
               onClick={() => signOut.mutate()}
               disabled={signOut.isPending}
-              className="inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-[12px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep disabled:opacity-60 sm:min-h-9 sm:px-2.5 sm:text-[11.5px]"
+              className="btn-press inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-white px-3 py-1.5 text-[12px] font-semibold text-muted hover:border-brand/30 hover:text-brand-deep disabled:opacity-60 sm:min-h-9 sm:px-2.5 sm:text-[11.5px]"
             >
-              <LogoutIcon className="size-3.5" />
+              <LogoutIcon className="size-3.5 shrink-0" />
               {signOut.isPending ? 'Signing out…' : 'Sign out'}
             </button>
           </div>
@@ -275,7 +422,7 @@ export default function Console({ session }: { session: Session }) {
 
       <main id="main-content" className="mx-auto max-w-6xl px-4 pb-14 pt-6 sm:px-5 sm:pt-7">
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <p className="eyebrow">Vihar control room</p>
             <h1 className="mt-1 text-balance font-display text-[28px] leading-tight tracking-tight text-ink sm:text-[32px]">
               Vihars
@@ -288,40 +435,40 @@ export default function Console({ session }: { session: Session }) {
             type="button"
             onClick={() => void snapshotQuery.refetch()}
             disabled={snapshotQuery.isFetching}
-            className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-line bg-white px-3.5 py-2 text-[12.5px] font-semibold text-muted shadow-sm transition hover:border-brand/30 hover:text-brand-deep disabled:opacity-60 sm:min-h-9 sm:px-3"
+            className="btn-press inline-flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-line bg-white px-3.5 py-2 text-[12.5px] font-semibold text-muted shadow-sm hover:border-brand/30 hover:text-brand-deep disabled:opacity-60 sm:min-h-9 sm:px-3"
           >
-            <RefreshIcon className={`size-3.5 ${snapshotQuery.isFetching ? 'motion-safe:animate-spin' : ''}`} />
+            <RefreshIcon className={`size-3.5 shrink-0 ${snapshotQuery.isFetching ? 'motion-safe:animate-spin' : ''}`} />
             {snapshotQuery.isFetching ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
-          <Stat label="Total Vihars" value={summary.total} hint="approved and listed" />
-          <Stat label="Active now" value={summary.active} hint="on yatra today" accent />
-          <Stat label="Sevaks joined" value={summary.participants} hint="across all Vihars" />
-          <Stat label="Sanghs" value={sanghs.length} hint="approved Sanghs" />
+          <Stat label="Total Vihars" value={summary.total} hint="approved and listed" loading={isInitialLoading} />
+          <Stat label="Active now" value={summary.active} hint="on yatra today" accent loading={isInitialLoading} />
+          <Stat label="Sevaks joined" value={summary.participants} hint="across all Vihars" loading={isInitialLoading} />
+          <Stat label="Sanghs" value={sanghs.length} hint="approved Sanghs" loading={isInitialLoading} />
         </div>
 
-        {notice && (
-          <div
-            role="status"
-            className="mt-5 rounded-xl border border-green/20 bg-green-bg px-4 py-2.5 text-[12.5px] font-semibold text-green"
-          >
-            {notice}
-          </div>
-        )}
-
-        <section className="mt-5 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_24px_60px_-46px_rgba(31,31,31,0.6)]">
+        <section
+          aria-busy={isInitialLoading || undefined}
+          className="mt-5 overflow-hidden rounded-2xl border border-line bg-white shadow-[0_24px_60px_-46px_rgba(31,31,31,0.6)]"
+        >
           <div className="flex flex-col gap-3 border-b border-line/70 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <h2 className="font-display text-[15px] text-ink">Vihar directory</h2>
-              <span
-                aria-live="polite"
-                className="rounded-full bg-cream-deep px-2 py-0.5 text-[11px] font-bold tabular-nums text-brand-deep"
-              >
-                {visible.length}
-              </span>
-              {snapshotQuery.isFetching && <span className="text-[11px] text-faint">syncing…</span>}
+              {isInitialLoading ? (
+                <span className="skeleton h-5 w-7 rounded-full" aria-hidden="true" />
+              ) : (
+                <span
+                  aria-live="polite"
+                  className="shrink-0 rounded-full bg-cream-deep px-2 py-0.5 text-[11px] font-bold tabular-nums text-brand-deep"
+                >
+                  {visible.length}
+                </span>
+              )}
+              {snapshotQuery.isFetching && !isInitialLoading && (
+                <span className="text-[11px] text-faint">syncing…</span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <label className="relative min-w-[170px] flex-1 sm:flex-none">
@@ -354,25 +501,59 @@ export default function Console({ session }: { session: Session }) {
 
           {queryError && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-red-bg bg-red-bg px-4 py-2.5 text-[12px] font-medium text-red sm:px-5">
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 items-center gap-2">
                 <AlertIcon className="size-3.5 shrink-0" />
-                {queryError}
+                <span className="min-w-0 [overflow-wrap:anywhere]">{queryError}</span>
               </span>
               <button
                 type="button"
                 onClick={() => void snapshotQuery.refetch()}
-                className="rounded-md border border-red/25 px-2 py-1 text-[11px] font-bold uppercase tracking-wider transition hover:bg-white/50"
+                className="btn-press shrink-0 rounded-md border border-red/25 px-2 py-1 text-[11px] font-bold uppercase tracking-wider hover:bg-white/50"
               >
                 Retry
               </button>
             </div>
           )}
 
-          {snapshotQuery.isPending ? (
-            <div className="space-y-2 p-4 sm:p-5">
-              {[0, 1, 2].map(index => (
-                <div key={index} className="skeleton h-11 rounded-lg" />
-              ))}
+          {isInitialLoading ? (
+            <div className="overflow-x-auto" aria-hidden="true">
+              <table className="w-full table-fixed border-collapse text-left text-sm">
+                <thead>
+                  <tr className="border-b border-line/60 bg-cream-light/40 text-[9.5px] uppercase tracking-[0.14em] text-faint">
+                    <th scope="col" className="px-4 py-2.5 font-bold sm:px-5">Vihar</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[168px] lg:w-[264px]">Dates</th>
+                    <th scope="col" className="hidden px-3 py-2.5 font-bold sm:table-cell sm:w-[104px]">Status</th>
+                    <th scope="col" className="hidden px-3 py-2.5 text-right font-bold sm:table-cell sm:w-[88px]">Sevaks</th>
+                    <th scope="col" className="w-[68px] px-3 py-2.5 text-right font-bold sm:w-[128px] sm:px-5">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-line/50">
+                  {SKELETON_ROWS.map(index => (
+                    <tr key={index} className="align-middle">
+                      <td className="px-4 py-3 sm:px-5">
+                        <div className="skeleton h-5 w-44 max-w-[75%] rounded" />
+                        <div className="skeleton mt-1.5 h-3.5 w-36 max-w-[60%] rounded" />
+                        <div className="mt-2 flex items-center gap-2 sm:hidden">
+                          <div className="skeleton h-6 w-16 rounded-full" />
+                          <div className="skeleton h-9 w-20 rounded-full" />
+                        </div>
+                      </td>
+                      <td className="hidden px-3 py-3 sm:table-cell">
+                        <div className="skeleton h-4 w-36 rounded" />
+                      </td>
+                      <td className="hidden px-3 py-3 sm:table-cell">
+                        <div className="skeleton h-6 w-16 rounded-full" />
+                      </td>
+                      <td className="hidden px-3 py-3 text-right sm:table-cell">
+                        <div className="skeleton ml-auto h-7 w-12 rounded-lg" />
+                      </td>
+                      <td className="px-3 py-3 text-right sm:px-5">
+                        <div className="skeleton ml-auto h-11 w-11 rounded-lg sm:h-8 sm:w-20" />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -391,15 +572,15 @@ export default function Console({ session }: { session: Session }) {
                     const sadhuSummary = formatSadhuSummary(vihar);
                     const sadhviSummary = formatSadhviSummary(vihar);
                     const startSlot = formatStartSlot(vihar.startSlot);
-                    const sevaks = participantCount(vihar, registrations);
+                    const sevaks = participantCount(vihar, registrationCounts);
                     return (
-                      <tr key={vihar.id} className="align-middle transition-colors hover:bg-cream-light/50">
+                      <tr key={vihar.id} className="row-hover align-middle">
                         <td className="px-4 py-3 sm:px-5">
                           <p className="truncate font-semibold text-ink">{vihar.title}</p>
                           <p className="mt-0.5 truncate text-[11px] text-faint">{routeOf(vihar)}</p>
                           {sadhuSummary && (
                             <p
-                              className="mt-0.5 break-words text-[11px] font-medium text-muted sm:truncate"
+                              className="mt-0.5 text-[11px] font-medium text-muted [overflow-wrap:anywhere] sm:truncate"
                               title={`Sadhu Ji: ${sadhuSummary}`}
                             >
                               <span className="font-semibold text-ink">Sadhu Ji:</span> {sadhuSummary}
@@ -407,7 +588,7 @@ export default function Console({ session }: { session: Session }) {
                           )}
                           {sadhviSummary && (
                             <p
-                              className="mt-0.5 break-words text-[11px] font-medium text-muted sm:truncate"
+                              className="mt-0.5 text-[11px] font-medium text-muted [overflow-wrap:anywhere] sm:truncate"
                               title={`Sadhvi Ji: ${sadhviSummary}`}
                             >
                               <span className="font-semibold text-ink">Sadhvi Ji:</span> {sadhviSummary}
@@ -420,7 +601,7 @@ export default function Console({ session }: { session: Session }) {
                                 {startSlot}
                               </span>
                             )}
-                            <span className="whitespace-nowrap">
+                            <span className="whitespace-nowrap tabular-nums">
                               · {sevaks} {sevaks === 1 ? 'sevak' : 'sevaks'}
                             </span>
                           </div>
@@ -429,10 +610,12 @@ export default function Console({ session }: { session: Session }) {
                             <button
                               type="button"
                               aria-label={`Manage sevaks for ${vihar.title}`}
+                              onPointerEnter={prefetchRoster}
+                              onFocus={prefetchRoster}
                               onClick={() => openRosterDialog(vihar.id)}
-                              className="inline-flex min-h-11 items-center gap-1 rounded-full border border-line bg-cream-light px-3 py-1 text-[11px] font-semibold text-muted transition hover:border-brand/30 hover:text-brand-deep sm:min-h-8"
+                              className="btn-press inline-flex min-h-11 shrink-0 items-center gap-1 rounded-full border border-line bg-cream-light px-3 py-1 text-[11px] font-semibold text-muted hover:border-brand/30 hover:text-brand-deep sm:min-h-8"
                             >
-                              <UsersIcon className="size-3.5" />
+                              <UsersIcon className="size-3.5 shrink-0" />
                               <span>Sevaks</span>
                             </button>
                           </div>
@@ -455,10 +638,12 @@ export default function Console({ session }: { session: Session }) {
                             type="button"
                             aria-label={`Manage sevaks for ${vihar.title}`}
                             title={`Manage sevaks for ${vihar.title}`}
+                            onPointerEnter={prefetchRoster}
+                            onFocus={prefetchRoster}
                             onClick={() => openRosterDialog(vihar.id)}
-                            className="inline-flex min-h-11 items-center justify-end gap-1.5 rounded-lg border border-transparent px-2 py-1 font-semibold tabular-nums text-ink transition hover:border-line hover:bg-cream-light hover:text-brand-deep sm:min-h-8"
+                            className="btn-press inline-flex min-h-11 items-center justify-end gap-1.5 rounded-lg border border-transparent px-2 py-1 font-semibold tabular-nums text-ink hover:border-line hover:bg-cream-light hover:text-brand-deep sm:min-h-8"
                           >
-                            <UsersIcon className="size-3.5 text-faint" />
+                            <UsersIcon className="size-3.5 shrink-0 text-faint" />
                             <span>{sevaks}</span>
                           </button>
                         </td>
@@ -468,17 +653,16 @@ export default function Console({ session }: { session: Session }) {
                             disabled={!isSuperAdmin}
                             title={isSuperAdmin ? `Delete ${vihar.title}` : 'Only a Super Admin can delete Vihars.'}
                             aria-label={isSuperAdmin ? `Delete ${vihar.title}` : 'Locked: only a Super Admin can delete Vihars.'}
-                            onClick={() => {
-                              remove.reset();
-                              setPendingDelete(vihar);
-                            }}
+                            onPointerEnter={prefetchDelete}
+                            onFocus={prefetchDelete}
+                            onClick={() => openDeleteDialog(vihar)}
                             className={
                               isSuperAdmin
-                                ? 'inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] font-semibold text-red transition hover:border-red/25 hover:bg-red-bg sm:min-h-8 sm:min-w-0'
+                                ? 'btn-press inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[11.5px] font-semibold text-red hover:border-red/25 hover:bg-red-bg sm:min-h-8 sm:min-w-0'
                                 : 'inline-flex min-h-11 min-w-11 cursor-not-allowed items-center justify-center gap-1.5 rounded-lg border border-line/70 px-2.5 py-1.5 text-[11.5px] font-semibold text-faint/60 sm:min-h-8 sm:min-w-0'
                             }
                           >
-                            {isSuperAdmin ? <TrashIcon className="size-3.5" /> : <LockIcon className="size-3.5" />}
+                            {isSuperAdmin ? <TrashIcon className="size-3.5 shrink-0" /> : <LockIcon className="size-3.5 shrink-0" />}
                             <span className="hidden sm:inline">{isSuperAdmin ? 'Delete' : 'Locked'}</span>
                           </button>
                         </td>
@@ -513,58 +697,68 @@ export default function Console({ session }: { session: Session }) {
         </section>
       </main>
 
-      {activeRosterVihar && (
-        <ParticipantsDialog
-          key={activeRosterVihar.id}
-          token={session.token}
-          vihar={activeRosterVihar}
-          participants={activeParticipants}
-          totalCount={participantCount(activeRosterVihar, registrations)}
-          currentUser={user}
-          canManage={canManage}
-          busy={rosterBusy}
-          error={rosterError}
-          photoBusy={photoBusy}
-          photoError={photoError}
-          onClose={closeRosterDialog}
-          onRemove={(userId, userName) => {
-            withdraw.reset();
-            removeParticipant.mutate({
-              viharId: activeRosterVihar.id,
-              viharTitle: activeRosterVihar.title,
-              userId,
-              userName,
-            });
-          }}
-          onWithdraw={() => {
-            removeParticipant.reset();
-            withdraw.mutate({
-              viharId: activeRosterVihar.id,
-              viharTitle: activeRosterVihar.title,
-            });
-          }}
-          onUploadPhoto={handleUploadPhoto}
-          onRemovePhoto={() => {
-            uploadPhoto.reset();
-            removePhoto.mutate({
-              viharId: activeRosterVihar.id,
-              viharTitle: activeRosterVihar.title,
-            });
-          }}
-          onClearErrors={clearRosterErrors}
-          onSessionExpired={handleSessionExpired}
-        />
+      {rosterMounted && (
+        <Suspense fallback={<DialogSuspenseFallback open={Boolean(activeRosterVihar)} />}>
+          <ParticipantsDialog
+            open={Boolean(activeRosterVihar)}
+            token={session.token}
+            vihar={activeRosterVihar}
+            participants={activeParticipants}
+            totalCount={activeRosterVihar ? participantCount(activeRosterVihar, registrationCounts) : 0}
+            currentUser={user}
+            canManage={canManage}
+            busy={rosterBusy}
+            error={rosterError}
+            photoBusy={photoBusy}
+            photoError={photoError}
+            onClose={closeRosterDialog}
+            onRemove={(userId, userName) => {
+              if (!activeRosterVihar) return;
+              withdraw.reset();
+              removeParticipant.mutate({
+                viharId: activeRosterVihar.id,
+                viharTitle: activeRosterVihar.title,
+                userId,
+                userName,
+              });
+            }}
+            onWithdraw={() => {
+              if (!activeRosterVihar) return;
+              removeParticipant.reset();
+              withdraw.mutate({
+                viharId: activeRosterVihar.id,
+                viharTitle: activeRosterVihar.title,
+              });
+            }}
+            onUploadPhoto={handleUploadPhoto}
+            onRemovePhoto={() => {
+              if (!activeRosterVihar) return;
+              uploadPhoto.reset();
+              removePhoto.mutate({
+                viharId: activeRosterVihar.id,
+                viharTitle: activeRosterVihar.title,
+              });
+            }}
+            onClearErrors={clearRosterErrors}
+            onSessionExpired={resetSessionState}
+          />
+        </Suspense>
       )}
 
-      {pendingDelete && (
-        <DeleteDialog
-          key={pendingDelete.id}
-          vihar={pendingDelete}
-          busy={remove.isPending}
-          error={deleteError}
-          onCancel={closeDialog}
-          onConfirm={() => remove.mutate({ id: pendingDelete.id, title: pendingDelete.title })}
-        />
+      {deleteMounted && (
+        <Suspense fallback={<DialogSuspenseFallback open={Boolean(pendingDelete)} />}>
+          <DeleteDialog
+            open={Boolean(pendingDelete)}
+            vihar={pendingDelete}
+            busy={remove.isPending}
+            error={deleteError}
+            onCancel={closeDialog}
+            onConfirm={() => {
+              if (!pendingDelete) return;
+              remove.mutate({ id: pendingDelete.id, title: pendingDelete.title });
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

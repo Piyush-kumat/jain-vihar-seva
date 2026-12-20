@@ -10,6 +10,32 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react(), tailwindcss()],
+    build: {
+      target: 'es2022',
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'data-vendor',
+                test: /node_modules[\\/](@tanstack[\\/]react-query|zod)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'ui-vendor',
+                test: /node_modules[\\/](@base-ui|sonner)[\\/]/,
+                priority: 15,
+              },
+            ],
+          },
+        },
+      },
+    },
     server: {
       port: 5174,
       proxy: {

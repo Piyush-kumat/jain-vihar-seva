@@ -168,23 +168,25 @@ async function cacheGet(sql, key) {
   }
 }
 
-async function cachePut(sql, key, value, ttlMs) {
+async function cachePut(db, sql, key, value, ttlMs) {
   try {
     const now = Date.now();
-    await sql(
-      `INSERT INTO geo_cache(cache_key, payload, expires_at) VALUES(?, ?, ?)
-       ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload, expires_at=excluded.expires_at`,
-      key,
-      JSON.stringify(value),
-      now + ttlMs,
-    ).run();
-    await sql('DELETE FROM geo_cache WHERE expires_at<=?', now).run();
+    await db.batch([
+      sql(
+        `INSERT INTO geo_cache(cache_key, payload, expires_at) VALUES(?, ?, ?)
+         ON CONFLICT(cache_key) DO UPDATE SET payload=excluded.payload, expires_at=excluded.expires_at`,
+        key,
+        JSON.stringify(value),
+        now + ttlMs,
+      ),
+      sql('DELETE FROM geo_cache WHERE expires_at<=?', now),
+    ]);
   } catch {
     // Gracefully ignore missing geo_cache table in legacy test setups.
   }
 }
 
-async function enforceRateLimit(db, sql, actorId, ip) {
+export async function enforceRateLimit(db, sql, actorId, ip) {
   const now = Date.now();
   const minute = Math.floor(now / 60000);
   const [userBucket, ipBucket] = await Promise.all([
@@ -203,12 +205,10 @@ async function enforceRateLimit(db, sql, actorId, ip) {
       ipBucket,
       expires,
     ),
+    sql('DELETE FROM request_limits WHERE expires<=?', now),
   ]);
   const userHits = counts[0]?.results?.[0]?.hits ?? 1;
   const ipHits = counts[1]?.results?.[0]?.hits ?? 1;
-  if (userHits === 1) {
-    try { await sql('DELETE FROM request_limits WHERE expires<=?', now).run(); } catch {}
-  }
   check(
     userHits <= USER_RATE_LIMIT_PER_MIN && ipHits <= IP_RATE_LIMIT_PER_MIN,
     'Too many map requests. Wait one minute.',
@@ -345,60 +345,96 @@ function makeLocalSanghPlace(rawLabel, pin) {
   };
 }
 
-async function searchLocalSanghStops(sql, query) {
-  try {
-    const words = String(query || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-    if (!words.length) return [];
-    const prefilterCandidates = words.filter(w => w.length >= 2);
-    if (!prefilterCandidates.length) return [];
-    const topTokens = [...new Set(prefilterCandidates)]
-      .sort((a, b) => b.length - a.length)
-      .slice(0, 2);
-    const toCond = topTokens.map(() => 'lower(r.to_city) LIKE ?').join(' AND ');
-    const startCond = topTokens.map(() => 'lower(v.start_city) LIKE ?').join(' AND ');
-    const likeParams = topTokens.map(t => `%${t}%`);
-    const rows = (await sql(
-      `SELECT r.day_number AS dayNumber, r.to_city AS toCity, r.pins AS pins, v.start_city AS startCity
-       FROM routes r
-       JOIN vihars v ON v.id = r.vihar_id
-       WHERE v.approval_status = 'approved'
-         AND v.status != 'cancelled'
-         AND r.pins IS NOT NULL
-         AND (
-           (${toCond})
-           OR (r.day_number = 1 AND (${startCond}))
-         )
-       ORDER BY v.start_date DESC, r.day_number ASC
-       LIMIT 40`,
-      ...likeParams,
-      ...likeParams,
-    ).all()).results || [];
+function prepareLocalSanghQuery(sql, query) {
+  const words = String(query || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!words.length) return null;
+  const prefilterCandidates = words.filter(w => w.length >= 2);
+  if (!prefilterCandidates.length) return null;
+  const topTokens = [...new Set(prefilterCandidates)]
+    .sort((a, b) => b.length - a.length)
+    .slice(0, 2);
+  const toCond = topTokens.map(() => 'lower(r.to_city) LIKE ?').join(' AND ');
+  const startCond = topTokens.map(() => 'lower(v.start_city) LIKE ?').join(' AND ');
+  const likeParams = topTokens.map(t => `%${t}%`);
+  const stmt = sql(
+    `SELECT r.day_number AS dayNumber, r.to_city AS toCity, r.pins AS pins, v.start_city AS startCity
+     FROM routes r
+     JOIN vihars v ON v.id = r.vihar_id
+     WHERE v.approval_status = 'approved'
+       AND v.status != 'cancelled'
+       AND r.pins IS NOT NULL
+       AND (
+         (${toCond})
+         OR (r.day_number = 1 AND (${startCond}))
+       )
+     ORDER BY v.start_date DESC, r.day_number ASC
+     LIMIT 40`,
+    ...likeParams,
+    ...likeParams,
+  );
+  return { stmt, words };
+}
 
-    const candidates = [];
-    for (const row of rows) {
-      let pins;
-      try { pins = JSON.parse(row.pins); } catch { continue; }
-      if (!Array.isArray(pins) || pins.length !== 2) continue;
+function parseLocalSanghRows(rows, words) {
+  const candidates = [];
+  for (const row of rows) {
+    let pins;
+    try { pins = JSON.parse(row.pins); } catch { continue; }
+    if (!Array.isArray(pins) || pins.length !== 2) continue;
 
-      if (row.dayNumber === 1 && typeof row.startCity === 'string') {
-        const lowerStart = row.startCity.toLowerCase();
-        if (words.every(w => lowerStart.includes(w))) {
-          const place = makeLocalSanghPlace(row.startCity, pins[0]);
-          if (place) candidates.push(place);
-        }
-      }
-      if (typeof row.toCity === 'string') {
-        const lowerTo = row.toCity.toLowerCase();
-        if (words.every(w => lowerTo.includes(w))) {
-          const place = makeLocalSanghPlace(row.toCity, pins[1]);
-          if (place) candidates.push(place);
-        }
+    if (row.dayNumber === 1 && typeof row.startCity === 'string') {
+      const lowerStart = row.startCity.toLowerCase();
+      if (words.every(w => lowerStart.includes(w))) {
+        const place = makeLocalSanghPlace(row.startCity, pins[0]);
+        if (place) candidates.push(place);
       }
     }
-    return deduplicatePlaces(candidates, 2);
-  } catch {
-    return [];
+    if (typeof row.toCity === 'string') {
+      const lowerTo = row.toCity.toLowerCase();
+      if (words.every(w => lowerTo.includes(w))) {
+        const place = makeLocalSanghPlace(row.toCity, pins[1]);
+        if (place) candidates.push(place);
+      }
+    }
   }
+  return deduplicatePlaces(candidates, 2);
+}
+
+async function readLocalAndSearchCache(db, sql, query, cacheKey) {
+  const prepared = prepareLocalSanghQuery(sql, query);
+  const now = Date.now();
+  let localRows = [];
+  let cacheRow = null;
+
+  if (prepared) {
+    try {
+      const cacheStmt = sql('SELECT payload, expires_at FROM geo_cache WHERE cache_key=?', cacheKey);
+      const [localRes, cacheRes] = await db.batch([prepared.stmt, cacheStmt]);
+      localRows = localRes?.results || [];
+      cacheRow = cacheRes?.results?.[0] || null;
+    } catch {
+      // Fallback gracefully when geo_cache table is absent in legacy test setups.
+      try { localRows = (await prepared.stmt.all()).results || []; } catch { localRows = []; }
+      cacheRow = null;
+    }
+  } else {
+    try {
+      cacheRow = await sql('SELECT payload, expires_at FROM geo_cache WHERE cache_key=?', cacheKey).first();
+    } catch {
+      cacheRow = null;
+    }
+  }
+
+  const localStops = prepared ? parseLocalSanghRows(localRows, prepared.words) : [];
+  let upstream = null;
+  if (cacheRow) {
+    if (Number(cacheRow.expires_at) <= now) {
+      try { await sql('DELETE FROM geo_cache WHERE cache_key=? AND expires_at<=?', cacheKey, now).run(); } catch {}
+    } else {
+      try { upstream = JSON.parse(cacheRow.payload); } catch { upstream = null; }
+    }
+  }
+  return { localStops, upstream };
 }
 
 function stripTrailingSlash(url) {
@@ -532,7 +568,7 @@ async function searchUpstreamPlaces(env, query, biasLat, biasLon) {
   return deduplicatePlaces(collected, 6);
 }
 
-async function searchPlaces(sql, env, query, biasLat = NaN, biasLon = NaN) {
+export async function searchPlaces(db, sql, env, query, biasLat = NaN, biasLon = NaN) {
   const trimmed = String(query || '').trim();
   if (trimmed.length < 2) return [];
   check(trimmed.length <= 200, 'Search query is too long.');
@@ -541,12 +577,12 @@ async function searchPlaces(sql, env, query, biasLat = NaN, biasLon = NaN) {
   const cacheKey = 'search:v1:' + trimmed.toLowerCase().replace(/\s+/g, ' ')
     + (hasBias ? `:${biasLat.toFixed(1)},${biasLon.toFixed(1)}` : '');
 
-  const localStops = await searchLocalSanghStops(sql, trimmed);
-  let upstream = await cacheGet(sql, cacheKey);
+  const { localStops, upstream: cached } = await readLocalAndSearchCache(db, sql, trimmed, cacheKey);
+  let upstream = cached;
   if (!Array.isArray(upstream)) {
     upstream = await searchUpstreamPlaces(env, trimmed, biasLat, biasLon);
     if (upstream.length > 0) {
-      await cachePut(sql, cacheKey, upstream, SEARCH_CACHE_TTL_MS);
+      await cachePut(db, sql, cacheKey, upstream, SEARCH_CACHE_TTL_MS);
     }
   }
 
@@ -583,7 +619,7 @@ function formatGoogleGeocodeResult(result, lat, lng) {
   return { title, subtitle, fullLabel, lat, lng, source: 'google' };
 }
 
-async function reverseGeocode(sql, env, lat, lng) {
+export async function reverseGeocode(db, sql, env, lat, lng) {
   const cacheKey = `reverse:v1:${lat.toFixed(4)},${lng.toFixed(4)}`;
   const cached = await cacheGet(sql, cacheKey);
   if (cached && cached.title) {
@@ -662,7 +698,7 @@ async function reverseGeocode(sql, env, lat, lng) {
   }
 
   if (resolved) {
-    await cachePut(sql, cacheKey, resolved, REVERSE_CACHE_TTL_MS);
+    await cachePut(db, sql, cacheKey, resolved, REVERSE_CACHE_TTL_MS);
     return resolved;
   }
 
@@ -833,14 +869,14 @@ function parseInputUrl(raw) {
   }
 }
 
-async function resolveGoogleMapsUrl(sql, env, rawInput) {
+export async function resolveGoogleMapsUrl(db, sql, env, rawInput) {
   check(typeof rawInput === 'string' && rawInput.trim().length > 0 && rawInput.trim().length <= 2048, INVALID_MAPS_LINK_MSG, 400);
   const trimmed = rawInput.trim();
 
   // Direct raw "lat, lng" coordinate input
   const rawCoords = parseRawCoordsString(trimmed);
   if (rawCoords) {
-    const rev = await reverseGeocode(sql, env, rawCoords.lat, rawCoords.lng);
+    const rev = await reverseGeocode(db, sql, env, rawCoords.lat, rawCoords.lng);
     return {
       title: rev.title,
       subtitle: rev.subtitle,
@@ -919,7 +955,7 @@ async function resolveGoogleMapsUrl(sql, env, rawInput) {
         source: 'google_maps_link',
       };
     }
-    const rev = await reverseGeocode(sql, env, lat, lng);
+    const rev = await reverseGeocode(db, sql, env, lat, lng);
     return {
       title: rev.title,
       subtitle: rev.subtitle,
@@ -931,7 +967,7 @@ async function resolveGoogleMapsUrl(sql, env, rawInput) {
   }
 
   if (extracted.placeName) {
-    const places = await searchPlaces(sql, env, extracted.placeName);
+    const places = await searchPlaces(db, sql, env, extracted.placeName);
     if (places.length > 0) {
       return { ...places[0], source: 'google_maps_link' };
     }
@@ -969,7 +1005,7 @@ function normalizeRouteResponse(raw, fallbackProvider) {
   };
 }
 
-async function computeRoute(sql, env, from, to) {
+export async function computeRoute(db, sql, env, from, to) {
   if (Math.abs(from[0] - to[0]) <= 0.00001 && Math.abs(from[1] - to[1]) <= 0.00001) {
     return {
       km: '0.05',
@@ -1113,7 +1149,7 @@ async function computeRoute(sql, env, from, to) {
 
   if (result) {
     if (!result.estimated) {
-      await cachePut(sql, cacheKey, result, ROUTE_CACHE_TTL_MS);
+      await cachePut(db, sql, cacheKey, result, ROUTE_CACHE_TTL_MS);
     }
     return result;
   }
@@ -1132,7 +1168,7 @@ export async function handleMaps({ request, path, body, db, sql, env, actor, jso
     if (q.length < 2) return json({ places: [] });
     const lat = parseStrictNumber(url.searchParams.get('lat'));
     const lon = parseStrictNumber(url.searchParams.get('lon'));
-    const places = await searchPlaces(sql, env, q, lat, lon);
+    const places = await searchPlaces(db, sql, env, q, lat, lon);
     return json({ places });
   }
 
@@ -1141,20 +1177,22 @@ export async function handleMaps({ request, path, body, db, sql, env, actor, jso
     const lat = parseStrictNumber(url.searchParams.get('lat'));
     const lon = parseStrictNumber(url.searchParams.get('lon'));
     check(isValidCoord(lat, lon), 'Enter valid coordinates.', 400);
-    const place = await reverseGeocode(sql, env, lat, lon);
+    const place = await reverseGeocode(db, sql, env, lat, lon);
     return json(place);
   }
 
   if (path === '/maps/resolve-url') {
-    const place = await resolveGoogleMapsUrl(sql, env, body?.url);
+    const place = await resolveGoogleMapsUrl(db, sql, env, body?.url);
     return json(place);
   }
 
   if (path === '/maps/route') {
     check(isValidPoint(body?.from) && isValidPoint(body?.to), 'Choose valid start and end coordinates.', 400);
-    const route = await computeRoute(sql, env, body.from, body.to);
+    const route = await computeRoute(db, sql, env, body.from, body.to);
     return json(route);
   }
 
   check(false, 'Not found.', 404);
 }
+
+export { isValidCoord, isValidPoint, parseStrictNumber };

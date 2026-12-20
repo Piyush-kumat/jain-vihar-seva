@@ -1,4 +1,4 @@
-import { regions } from '../src/data/regions.mjs';
+import { regionSet } from '../src/data/regions.mjs';
 import { day, check, field, viharData } from '../backend/src/rules.mjs';
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
@@ -33,8 +33,13 @@ export function createApi(directory) {
   const original = readFileSync(file, 'utf8');
   let db = JSON.parse(original);
   const { state } = db;
+  let repaired = false;
+  let sessionsChanged = false;
   for (const key of ['vihars', 'registrations', 'attendance', 'announcements', 'saints', 'auditLog']) {
-    state[key] ??= [];
+    if (state[key] === undefined || state[key] === null) {
+      state[key] = [];
+      repaired = true;
+    }
   }
   if (!db.meta?.cleanStartV1) {
     // Retire the old numbered fixtures without discarding real published trips.
@@ -43,72 +48,145 @@ export function createApi(directory) {
       const fixture = new RegExp('^' + prefix + '[0-9]{3}$');
       state[key] = state[key].filter(row => !fixture.test(row.id));
     }
-    state.sanghs = state.sanghs.filter(s => s.id === 'SANGH001' || state.vihars.some(v => v.sanghId === s.id));
+    const usedSanghs = new Set(state.vihars.map(v => v.sanghId));
+    state.sanghs = state.sanghs.filter(s => s.id === 'SANGH001' || usedSanghs.has(s.id));
     db.meta = { ...db.meta, cleanStartV1: true };
+    repaired = true;
   }
   const users = new Set(state.users.map(u => u.id));
   const trips = new Map(state.vihars.map(v => [v.id, v]));
-  for (const id of Object.keys(db.credentials)) if (!users.has(id)) delete db.credentials[id];
-  const beforeSessionCleanup = JSON.stringify(db);
-  for (const [key, session] of Object.entries(db.sessions)) {
-    if (!users.has(session.userId) || session.expires <= Date.now()) delete db.sessions[key];
+  for (const id of Object.keys(db.credentials)) {
+    if (!users.has(id)) {
+      delete db.credentials[id];
+      repaired = true;
+    }
   }
-  const afterSessionCleanup = JSON.stringify(db);
-  const pair = row => JSON.stringify([row.viharId, row.userId]);
+  const startupNow = Date.now();
+  for (const [key, session] of Object.entries(db.sessions)) {
+    if (!users.has(session.userId) || session.expires <= startupNow) {
+      delete db.sessions[key];
+      sessionsChanged = true;
+    }
+  }
+  const pairKey = (viharId, userId) => viharId + '\0' + userId;
   const registered = new Set();
-  state.registrations = state.registrations.filter(row => {
-    if (!trips.has(row.viharId) || !users.has(row.userId) || registered.has(pair(row))) return false;
-    registered.add(pair(row));
-    return true;
-  });
+  const nextRegistrations = [];
+  for (const row of state.registrations) {
+    const key = pairKey(row.viharId, row.userId);
+    if (!trips.has(row.viharId) || !users.has(row.userId) || registered.has(key)) {
+      repaired = true;
+      continue;
+    }
+    registered.add(key);
+    nextRegistrations.push(row);
+  }
+  state.registrations = nextRegistrations;
+  const today = day();
   for (const v of state.vihars) {
-    const row = { userId: v.createdBy, viharId: v.id };
-    if (v.approvalStatus === 'approved' && users.has(v.createdBy) && !registered.has(pair(row))) {
-      state.registrations.push({ ...row, id: randomUUID(), createdAt: day() });
-      registered.add(pair(row));
+    if (v.approvalStatus === 'approved' && users.has(v.createdBy)) {
+      const key = pairKey(v.id, v.createdBy);
+      if (!registered.has(key)) {
+        state.registrations.push({ userId: v.createdBy, viharId: v.id, id: randomUUID(), createdAt: today });
+        registered.add(key);
+        repaired = true;
+      }
     }
   }
   const seen = new Set();
-  const today = day();
-  state.attendance = state.attendance.filter(row => {
+  const nextAttendance = [];
+  for (const row of state.attendance) {
     const trip = trips.get(row.viharId);
-    const key = JSON.stringify([row.viharId, row.userId, row.date]);
-    if (!registered.has(pair(row)) || seen.has(key) || !row.date ||
-        row.date < trip.startDate || row.date > trip.endDate || row.date > today) return false;
+    const pk = pairKey(row.viharId, row.userId);
+    const key = pk + '\0' + row.date;
+    if (!registered.has(pk) || seen.has(key) || !row.date ||
+        row.date < trip.startDate || row.date > trip.endDate || row.date > today) {
+      repaired = true;
+      continue;
+    }
     seen.add(key);
-    return true;
-  });
-  const repaired = beforeSessionCleanup !== JSON.stringify(JSON.parse(original)) || afterSessionCleanup !== JSON.stringify(db);
+    nextAttendance.push(row);
+  }
+  state.attendance = nextAttendance;
   if (repaired) {
     // Preserve an exact private copy before changing historical records.
     writeFileSync(file + '.before-' + randomUUID(), original, { mode: 0o600, flag: 'wx', flush: true });
   }
-  if (repaired || beforeSessionCleanup !== afterSessionCleanup) save(db);
+  if (repaired || sessionsChanged) save(db);
   const attempts = new Map();
-  const profiles = new Map(state.users.map(user => [user.id, user]));
+  const profiles = new Map();
+  const byMobile = new Map();
+  for (const user of state.users) {
+    profiles.set(user.id, user);
+    if (user.mobile) byMobile.set(user.mobile, user);
+  }
   let revision = randomUUID();
+  let baseSnapshot = null;
+  let baseSnapshotRev = null;
+  let baseSnapshotDay = null;
   function commit(next) {
     save(next);
     db = next;
     revision = randomUUID();
   }
-  function snapshot(user) {
+  function recordAttempt(attemptsKey, now) {
+    const cutoff = now - 60000;
+    if (attempts.size > 1000) {
+      for (const [k, list] of attempts) {
+        if (!list.some(t => t > cutoff)) attempts.delete(k);
+      }
+    }
+    const recent = (attempts.get(attemptsKey) || []).filter(t => t > cutoff);
+    check(recent.length < 10, 'Too many attempts. Wait one minute.', 429);
+    attempts.set(attemptsKey, [...recent, now]);
+  }
+  function getBaseSnapshot(todayStr) {
+    if (baseSnapshot && baseSnapshotRev === revision && baseSnapshotDay === todayStr) {
+      return baseSnapshot;
+    }
     const { users, vihars, registrations, attendance, announcements, sanghs, saints } = db.state;
-    const admin = canAdmin(user.role);
-    const today = day();
-    const approved = vihars.filter(v => v.approvalStatus === 'approved');
-    const visible = new Set(approved.map(v => v.id));
-    return { currentUserId: user.id, state: {
-      users: users.filter(u => admin || u.status === 'approved').map(u => {
-        if (admin || u.id === user.id) return u;
+    const approvedVihars = [];
+    const visible = new Set();
+    for (const v of vihars) {
+      if (v.approvalStatus === 'approved') {
+        visible.add(v.id);
+        approvedVihars.push({
+          ...v,
+          status: v.endDate < todayStr ? 'completed' : v.startDate <= todayStr ? 'active' : 'planned',
+        });
+      }
+    }
+    const approvedPublicUsers = [];
+    for (const u of users) {
+      if (u.status === 'approved') {
         const { id, name, city, role, status } = u;
-        return { id, name, city, role, status };
-      }),
-      vihars: approved.map(v => ({ ...v,
-        status: v.endDate < today ? 'completed' : v.startDate <= today ? 'active' : 'planned' })),
+        approvedPublicUsers.push({ id, name, city, role, status });
+      }
+    }
+    baseSnapshot = {
+      allUsers: users,
+      approvedPublicUsers,
+      vihars: approvedVihars,
       registrations: registrations.filter(r => visible.has(r.viharId)),
       attendance: attendance.filter(a => visible.has(a.viharId)),
-      announcements, saints, sanghs: sanghs.filter(s => s.status === 'approved'),
+      announcements,
+      saints,
+      sanghs: sanghs.filter(s => s.status === 'approved'),
+    };
+    baseSnapshotRev = revision;
+    baseSnapshotDay = todayStr;
+    return baseSnapshot;
+  }
+  function snapshot(user, todayStr = day()) {
+    const base = getBaseSnapshot(todayStr);
+    const admin = canAdmin(user.role);
+    return { currentUserId: user.id, state: {
+      users: admin ? base.allUsers : base.approvedPublicUsers.map(u => (u.id === user.id ? user : u)),
+      vihars: base.vihars,
+      registrations: base.registrations,
+      attendance: base.attendance,
+      announcements: base.announcements,
+      saints: base.saints,
+      sanghs: base.sanghs,
     }};
   }
 
@@ -121,13 +199,14 @@ export function createApi(directory) {
     const auth = route === 'POST /login' || route === 'POST /signup';
     check(auth || actor?.status === 'approved', 'Please sign in again.', 401);
     if (route === 'GET /state') {
-      const tag = '"' + revision + '-' + actor.id + '-' + day() + '"';
+      const todayStr = day();
+      const tag = '"' + revision + '-' + actor.id + '-' + todayStr + '"';
       res.setHeader('ETag', tag);
       if (req.headers['if-none-match'] === tag) {
         res.statusCode = 304;
         return;
       }
-      return snapshot(actor);
+      return snapshot(actor, todayStr);
     }
     // Copy only collections changed by this request. Publish after the atomic save.
     const state = { ...db.state };
@@ -137,35 +216,36 @@ export function createApi(directory) {
       const { mobile, password: pin = body.pin } = body;
       check(typeof mobile === 'string' && /^\d{10}$/.test(mobile), 'Enter a 10-digit mobile number.');
       check(typeof pin === 'string' && pin.trim() && pin.length <= 128, 'Enter your password.');
-      state.users = state.users.slice();
-      const index = state.users.findIndex(u => u.mobile === mobile);
-      let user = state.users[index];
+      let user = byMobile.get(mobile);
+      const todayStr = day();
       if (route === 'POST /signup') {
         check(pin.length >= 6, 'Use at least 6 characters.');
-        check(regions.includes(body.state), 'Choose an Indian state or union territory.');
+        check(regionSet.has(body.state), 'Choose an Indian state or union territory.');
         check(!user, 'That number is already in use. Sign in instead.', 409);
         user = { id: randomUUID(), name: field(body.name, 'your name'), mobile, city: field(body.city, 'your city'),
-          state: field(body.state, 'your state'), role: ROLES.SEVAK, status: 'approved', joinedAt: day() };
+          state: field(body.state, 'your state'), role: ROLES.SEVAK, status: 'approved', joinedAt: todayStr, lastSignIn: todayStr };
+        state.users = db.state.users.slice();
         state.users.push(user);
         next.credentials = { ...db.credentials, [user.id]: password(pin) };
       } else {
         const attemptsKey = req.socket.remoteAddress;
-        const recent = (attempts.get(attemptsKey) || []).filter(t => t > now - 60000);
-        check(recent.length < 10, 'Too many attempts. Wait one minute.', 429);
-        attempts.set(attemptsKey, [...recent, now]);
-        const stored = user && next.credentials[user.id];
+        recordAttempt(attemptsKey, now);
+        const stored = user && db.credentials[user.id];
         check(stored && user.status === 'approved' && timingSafeEqual(scryptSync(pin, stored.salt, 32), Buffer.from(stored.hash, 'hex')),
           'Check your mobile number and password.', 403);
         attempts.delete(attemptsKey);
-        user = state.users[index] = { ...user };
+        state.users = db.state.users.slice();
+        const index = state.users.indexOf(user);
+        user = { ...user, lastSignIn: todayStr };
+        state.users[index >= 0 ? index : state.users.findIndex(u => u.id === user.id)] = user;
       }
-      user.lastSignIn = day();
       const token = randomBytes(32).toString('hex');
       for (const [id, entry] of Object.entries(next.sessions)) if (entry.expires <= now) delete next.sessions[id];
       next.sessions[digest(token)] = { userId: user.id, expires: now + 30 * 86400000 };
       commit(next);
       profiles.set(user.id, user);
-      return { token, ...snapshot(user) };
+      byMobile.set(user.mobile, user);
+      return { token, ...snapshot(user, todayStr) };
     }
     let id;
     let updatedActor;
@@ -174,7 +254,7 @@ export function createApi(directory) {
     } else if (route === 'POST /profile') {
       const name = field(body.name, 'your name');
       const city = field(body.city, 'your city');
-      check(typeof body.state === 'string' && regions.includes(body.state), 'Choose an Indian state or union territory.');
+      check(typeof body.state === 'string' && regionSet.has(body.state), 'Choose an Indian state or union territory.');
       check(typeof body.mobile === 'string' && /^\d{10}$/.test(body.mobile), 'Enter a 10-digit mobile number.');
       let nextPassword = null;
       if (body.newPassword !== undefined && body.newPassword !== null && body.newPassword !== '') {
@@ -188,16 +268,15 @@ export function createApi(directory) {
         check(typeof body.currentPassword === 'string' && body.currentPassword.length > 0 &&
           body.currentPassword.length <= 128, 'Enter your current password to save this change.');
         const attemptsKey = 'profile:' + actor.id;
-        const recent = (attempts.get(attemptsKey) || []).filter(t => t > now - 60000);
-        check(recent.length < 10, 'Too many attempts. Wait one minute.', 429);
-        attempts.set(attemptsKey, [...recent, now]);
+        recordAttempt(attemptsKey, now);
         const stored = db.credentials[actor.id];
         check(stored && timingSafeEqual(scryptSync(body.currentPassword, stored.salt, 32), Buffer.from(stored.hash, 'hex')),
           'Your current password is incorrect.', 403);
         attempts.delete(attemptsKey);
       }
       if (mobileChanged) {
-        check(!state.users.some(u => u.id !== actor.id && u.mobile === body.mobile),
+        const owner = byMobile.get(body.mobile);
+        check(!owner || owner.id === actor.id,
           'That mobile number is already used by another account.', 409);
       }
       updatedActor = { ...actor, name, city, state: body.state, mobile: body.mobile };
@@ -247,11 +326,13 @@ export function createApi(directory) {
       const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved');
       check(v, 'Vihar not found.', 404);
       check(v.startDate <= date && v.endDate >= date, 'Attendance can only be marked during an active Vihar.');
-      const member = state.users.find(u => u.id === userId && u.status === 'approved');
+      const found = profiles.get(userId);
+      const member = found?.status === 'approved' ? found : null;
       check(member, 'Member not found.', 404);
       check(state.registrations.some(r => r.viharId === v.id && r.userId === member.id), 'This member is not registered for this Vihar.');
       const matches = a => a.viharId === v.id && a.userId === member.id && a.date === date;
-      const existing = state.attendance.find(matches);
+      const existingIndex = state.attendance.findIndex(matches);
+      const existing = existingIndex >= 0 ? state.attendance[existingIndex] : null;
       if (present) {
         if (!existing) {
           const record = { id: randomUUID(), userId: member.id, viharId: v.id, date, verified: true };
@@ -261,7 +342,7 @@ export function createApi(directory) {
           id = existing.id;
           if (!existing.verified) {
             state.attendance = state.attendance.slice();
-            state.attendance[state.attendance.indexOf(existing)] = { ...existing, verified: true };
+            state.attendance[existingIndex] = { ...existing, verified: true };
           }
         }
       } else {
@@ -326,24 +407,37 @@ export function createApi(directory) {
       }
     } else check(false, 'Unknown request.', 404);
     commit(next);
-    if (updatedActor) profiles.set(updatedActor.id, updatedActor);
+    if (updatedActor) {
+      if (actor.mobile !== updatedActor.mobile) byMobile.delete(actor.mobile);
+      byMobile.set(updatedActor.mobile, updatedActor);
+      profiles.set(updatedActor.id, updatedActor);
+    }
     return route === 'POST /logout' ? {} : { id, ...snapshot(updatedActor || actor) };
   }
   return createServer(async (req, res) => {
-    res.setHeader('Content-Type', 'application/json');
     res.setHeader('Cache-Control', 'no-store');
     try {
-      let raw = '';
-      req.setEncoding('utf8');
-      for await (const piece of req) {
-        raw += piece;
-        check(raw.length <= 64000, 'Request too large.', 413);
+      let body = {};
+      if (req.method !== 'GET') {
+        let raw = '';
+        req.setEncoding('utf8');
+        for await (const piece of req) {
+          raw += piece;
+          check(raw.length <= 64000, 'Request too large.', 413);
+        }
+        body = JSON.parse(raw || '{}');
+        check(body && typeof body === 'object', 'Invalid request.');
       }
-      const body = JSON.parse(raw || '{}');
-      check(body && typeof body === 'object', 'Invalid request.');
-      res.end(JSON.stringify(handle(req, body, res)));
+      const result = handle(req, body, res);
+      if (res.statusCode === 304) {
+        res.end();
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify(result));
     } catch (err) {
       res.statusCode = err.status || (err instanceof SyntaxError ? 400 : 500);
+      res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ error: err.status ? err.message : 'Could not process this request.' }));
     }
   });

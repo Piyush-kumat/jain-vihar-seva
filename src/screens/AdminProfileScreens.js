@@ -1,85 +1,75 @@
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, Pressable, StyleSheet, Alert, Platform, Keyboard, BackHandler, useWindowDimensions } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { expo as release } from '../../app.json';
 import Text from '../components/AppText';
 import StatePicker from '../components/StatePicker';
-import { expo as release } from '../../app.json';
-import React, { useEffect, useRef, useState } from 'react';
-import { View, Pressable, StyleSheet, Alert, Platform, TextInput, Keyboard, BackHandler, useWindowDimensions } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import { COLORS, FONTS, normalizeMobile } from '../theme';
 import { regions } from '../data/regions.mjs';
-import { useApp } from '../store/AppContext';
-import { Avatar, LanguageSwitcher, PrimaryButton, RoleBadge, SecondaryButton } from '../components/ui';
+import { useAppActions, useAppData, useAuth, useI18n } from '../store/AppContext';
+import { Avatar, FormField, LanguageSwitcher, PrimaryButton, RoleBadge, SecondaryButton } from '../components/ui';
+import { AnimatedPressable, NoticeBanner, hapticError, hapticSuccess } from '../components/motion';
 import { Page } from '../components/Accessible';
 
-// Profile
-const PROFILE_LINKS = [
+// Profile link groups hoisted to module scope so renders never allocate slices.
+const SEVA_LINKS = [
   { key: 'history', icon: 'document-text-outline', labelKey: 'link_history' },
   { key: 'attendance', icon: 'checkmark-circle-outline', labelKey: 'link_attendance' },
   { key: 'top3', icon: 'trophy-outline', labelKey: 'link_top3' },
+];
+
+const COMMUNITY_LINKS = [
   { key: 'notifications', icon: 'notifications-outline', labelKey: 'link_notifications' },
   { key: 'saints', icon: 'person-circle-outline', labelKey: 'link_saints' },
   { key: 'sevaks', icon: 'people-outline', labelKey: 'link_sevaks' },
 ];
 
-function LinkGroup({ title, links, navigate }) {
-  const { t } = useApp();
+const MenuRow = memo(function MenuRow({ linkKey, icon, label, isFirst, navigate }) {
+  const handlePress = useCallback(() => {
+    navigate(linkKey);
+  }, [navigate, linkKey]);
+
   return (
-    <View style={{ gap: 10 }}>
+    <AnimatedPressable
+      onPress={handlePress}
+      pressScale={0.985}
+      haptic="light"
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={[styles.menuRow, !isFirst && styles.menuRowDivider]}>
+      <Ionicons accessible={false} name={icon} size={22} color={COLORS.primaryDeep} />
+      <Text style={styles.menuLabel}>{label}</Text>
+      <Ionicons accessible={false} name="chevron-forward" size={19} color={COLORS.muted} />
+    </AnimatedPressable>
+  );
+});
+
+const LinkGroup = memo(function LinkGroup({ title, links, navigate }) {
+  const { t } = useI18n();
+  return (
+    <View style={styles.linkGroup}>
       <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text>
       <View style={styles.list}>
         {links.map(({ key, icon, labelKey }, index) => (
-          <Pressable key={key} onPress={() => navigate(key)} accessibilityRole="button"
-            style={({ pressed }) => [styles.menuRow, index > 0 && styles.menuRowDivider, pressed && styles.menuRowPressed]}>
-            <Ionicons accessible={false} name={icon} size={22} color={COLORS.primaryDeep} />
-            <Text style={styles.menuLabel}>{t(labelKey)}</Text>
-            <Ionicons accessible={false} name="chevron-forward" size={19} color={COLORS.muted} />
-          </Pressable>
+          <MenuRow
+            key={key}
+            linkKey={key}
+            icon={icon}
+            label={t(labelKey)}
+            isFirst={index === 0}
+            navigate={navigate}
+          />
         ))}
       </View>
     </View>
   );
-}
-
-function ProfileField({ label, hint, error, prefix, right, inputRef, style, ...props }) {
-  const [focused, setFocused] = useState(false);
-  const a11yLabel = [label, error || hint].filter(Boolean).join('. ');
-  return (
-    <View style={styles.fieldWrap}>
-      <View style={styles.labelRow}>
-        <Text style={styles.fieldLabel}>{label}</Text>
-        {!!hint && !error && <Text style={styles.labelHint}>{hint}</Text>}
-      </View>
-      <View
-        style={[
-          styles.inputShell,
-          focused && styles.inputShellFocused,
-          !!error && styles.inputShellError,
-        ]}>
-        {!!prefix && (
-          <View style={styles.inputPrefix} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-            <Text style={styles.inputPrefixText}>{prefix}</Text>
-            <View style={styles.inputPrefixDivider} />
-          </View>
-        )}
-        <TextInput
-          {...props}
-          ref={inputRef}
-          accessibilityLabel={a11yLabel}
-          placeholderTextColor="#6b6b6b"
-          selectionColor={COLORS.primary}
-          allowFontScaling
-          onFocus={(e) => { setFocused(true); props.onFocus?.(e); }}
-          onBlur={(e) => { setFocused(false); props.onBlur?.(e); }}
-          style={[styles.input, style]}
-        />
-        {right}
-      </View>
-      {!!error && <Text accessibilityRole="alert" style={styles.fieldError}>{error}</Text>}
-    </View>
-  );
-}
+});
 
 export function EditProfileScreen({ goBack, onSaved, right }) {
-  const { currentUser: user, updateProfile, t } = useApp();
+  const { currentUser: user } = useAuth();
+  const { t } = useI18n();
+  const { updateProfile } = useAppActions();
+
   const initialMobileRef = useRef(normalizeMobile(user?.mobile || ''));
   const initialMobile = initialMobileRef.current;
   const [form, setForm] = useState(() => ({
@@ -109,20 +99,51 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
     return () => sub.remove();
   }, [busy]);
 
-  if (!user) return null;
-
   const mobileChanged = form.mobile !== initialMobile;
   const passwordChanged = form.newPassword.trim().length > 0;
   const needsCurrentPassword = mobileChanged || passwordChanged;
 
-  function updateField(key, text) {
+  const updateField = useCallback((key, text) => {
     const value = key === 'mobile' ? normalizeMobile(text) : text;
     setForm((old) => ({ ...old, [key]: value }));
     setFieldErrors((old) => (old[key] ? { ...old, [key]: undefined } : old));
-    if (error) setError('');
-  }
+    setError((old) => (old ? '' : old));
+  }, []);
 
-  function validate() {
+  const handleNameChange = useCallback((value) => updateField('name', value), [updateField]);
+  const handleCityChange = useCallback((value) => updateField('city', value), [updateField]);
+  const handleStateChange = useCallback((value) => updateField('state', value), [updateField]);
+  const handleMobileChange = useCallback((value) => updateField('mobile', value), [updateField]);
+  const handleNewPasswordChange = useCallback((value) => updateField('newPassword', value), [updateField]);
+  const handleCurrentPasswordChange = useCallback((value) => updateField('currentPassword', value), [updateField]);
+
+  const toggleShowNewPassword = useCallback(() => {
+    setShowNewPassword((value) => !value);
+  }, []);
+
+  const toggleShowCurrentPassword = useCallback(() => {
+    setShowCurrentPassword((value) => !value);
+  }, []);
+
+  const focusCity = useCallback(() => {
+    cityRef.current?.focus();
+  }, []);
+
+  const openRegionPicker = useCallback(() => {
+    Keyboard.dismiss();
+    setRegionOpen(true);
+  }, []);
+
+  const focusNewPassword = useCallback(() => {
+    newPasswordRef.current?.focus();
+  }, []);
+
+  const handleBack = useCallback(() => {
+    if (!busy) goBack();
+  }, [busy, goBack]);
+
+  const submit = useCallback(async () => {
+    if (busy || !user) return;
     const errs = {};
     if (!form.name.trim()) errs.name = t('err_name');
     if (!form.city.trim()) errs.city = t('err_city');
@@ -134,15 +155,11 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
     if (needsCurrentPassword && !form.currentPassword) {
       errs.currentPassword = t('err_current_password');
     }
-    return errs;
-  }
 
-  async function submit() {
-    if (busy) return;
-    const errs = validate();
     setFieldErrors(errs);
     const first = Object.keys(errs)[0];
     if (first) {
+      hapticError();
       setError('');
       const refs = {
         name: nameRef,
@@ -186,31 +203,82 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
       };
       const result = await updateProfile(payload);
       if (result?.ok) {
+        hapticSuccess();
         if (onSaved) onSaved();
         else goBack();
       } else {
+        hapticError();
         setError(result?.error || t('profile_save_failed'));
       }
     } catch {
+      hapticError();
       setError(t('err_cannot_reach'));
     } finally {
       setBusy(false);
     }
-  }
+  }, [
+    busy,
+    form,
+    goBack,
+    mobileChanged,
+    needsCurrentPassword,
+    onSaved,
+    passwordChanged,
+    t,
+    updateProfile,
+    user,
+  ]);
 
-  const handleBack = () => {
-    if (!busy) goBack();
-  };
+  const handleNewPasswordSubmit = useCallback(() => {
+    if (needsCurrentPassword) currentPasswordRef.current?.focus();
+    else submit();
+  }, [needsCurrentPassword, submit]);
+
+  const newPasswordRight = useMemo(() => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={showNewPassword ? t('hide_pin_a11y') : t('show_pin_a11y')}
+      accessibilityState={{ selected: showNewPassword, disabled: busy }}
+      disabled={busy}
+      hitSlop={8}
+      onPress={toggleShowNewPassword}
+      style={({ pressed }) => [styles.eyeButton, pressed && styles.menuRowPressed]}>
+      <Ionicons
+        name={showNewPassword ? 'eye-off-outline' : 'eye-outline'}
+        size={22}
+        color={showNewPassword ? COLORS.primaryDeep : COLORS.muted}
+      />
+    </Pressable>
+  ), [showNewPassword, busy, t, toggleShowNewPassword]);
+
+  const currentPasswordRight = useMemo(() => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={showCurrentPassword ? t('hide_pin_a11y') : t('show_pin_a11y')}
+      accessibilityState={{ selected: showCurrentPassword, disabled: busy }}
+      disabled={busy}
+      hitSlop={8}
+      onPress={toggleShowCurrentPassword}
+      style={({ pressed }) => [styles.eyeButton, pressed && styles.menuRowPressed]}>
+      <Ionicons
+        name={showCurrentPassword ? 'eye-off-outline' : 'eye-outline'}
+        size={22}
+        color={showCurrentPassword ? COLORS.primaryDeep : COLORS.muted}
+      />
+    </Pressable>
+  ), [showCurrentPassword, busy, t, toggleShowCurrentPassword]);
+
+  if (!user) return null;
 
   return (
     <Page title={t('edit_profile')} goBack={handleBack} right={right}>
       <View style={styles.infoCard}>
         <Text style={styles.cardHeading} accessibilityRole="header">{t('profile_details_section')}</Text>
-        <ProfileField
+        <FormField
           label={t('full_name_label')}
           inputRef={nameRef}
           value={form.name}
-          onChangeText={(value) => updateField('name', value)}
+          onChangeText={handleNameChange}
           error={fieldErrors.name}
           placeholder={t('your_name_placeholder')}
           autoComplete="name"
@@ -219,21 +287,21 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
           maxLength={100}
           returnKeyType="next"
           blurOnSubmit={false}
-          onSubmitEditing={() => cityRef.current?.focus()}
+          onSubmitEditing={focusCity}
           editable={!busy}
         />
-        <ProfileField
+        <FormField
           label={t('city_label')}
           inputRef={cityRef}
           value={form.city}
-          onChangeText={(value) => updateField('city', value)}
+          onChangeText={handleCityChange}
           error={fieldErrors.city}
           placeholder={t('your_city_placeholder')}
           autoCapitalize="words"
           maxLength={100}
           returnKeyType="next"
           blurOnSubmit={false}
-          onSubmitEditing={() => { Keyboard.dismiss(); setRegionOpen(true); }}
+          onSubmitEditing={openRegionPicker}
           editable={!busy}
         />
         <StatePicker
@@ -243,13 +311,13 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
           disabled={busy}
           visible={regionOpen}
           setVisible={setRegionOpen}
-          onChange={(value) => updateField('state', value)}
+          onChange={handleStateChange}
         />
-        <ProfileField
+        <FormField
           label={t('mobile_label')}
           inputRef={mobileRef}
           value={form.mobile}
-          onChangeText={(value) => updateField('mobile', value)}
+          onChangeText={handleMobileChange}
           error={fieldErrors.mobile}
           prefix="+91"
           placeholder="00000 00000"
@@ -259,7 +327,7 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
           textContentType="telephoneNumber"
           returnKeyType="next"
           blurOnSubmit={false}
-          onSubmitEditing={() => newPasswordRef.current?.focus()}
+          onSubmitEditing={focusNewPassword}
           editable={!busy}
         />
         {mobileChanged && <Text style={styles.helperNote}>{t('mobile_signin_note')}</Text>}
@@ -268,12 +336,12 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
       <View style={styles.infoCard}>
         <Text style={styles.cardHeading} accessibilityRole="header">{t('change_password_title')}</Text>
         <Text style={styles.helperNote}>{t('change_password_hint')}</Text>
-        <ProfileField
+        <FormField
           label={t('new_password_label')}
           hint={t('pin_hint')}
           inputRef={newPasswordRef}
           value={form.newPassword}
-          onChangeText={(value) => updateField('newPassword', value)}
+          onChangeText={handleNewPasswordChange}
           error={fieldErrors.newPassword}
           placeholder={t('new_password_placeholder')}
           autoCapitalize="none"
@@ -284,36 +352,18 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
           secureTextEntry={!showNewPassword}
           returnKeyType={needsCurrentPassword ? 'next' : 'done'}
           blurOnSubmit={!needsCurrentPassword}
-          onSubmitEditing={() => {
-            if (needsCurrentPassword) currentPasswordRef.current?.focus();
-            else submit();
-          }}
+          onSubmitEditing={handleNewPasswordSubmit}
           editable={!busy}
-          right={
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={showNewPassword ? t('hide_pin_a11y') : t('show_pin_a11y')}
-              accessibilityState={{ selected: showNewPassword, disabled: busy }}
-              disabled={busy}
-              hitSlop={8}
-              onPress={() => setShowNewPassword((value) => !value)}
-              style={({ pressed }) => [styles.eyeButton, pressed && styles.menuRowPressed]}>
-              <Ionicons
-                name={showNewPassword ? 'eye-off-outline' : 'eye-outline'}
-                size={22}
-                color={showNewPassword ? COLORS.primaryDeep : COLORS.muted}
-              />
-            </Pressable>
-          }
+          right={newPasswordRight}
         />
         {needsCurrentPassword && (
           <View style={styles.confirmBlock}>
             <Text style={styles.helperNote}>{t('current_password_confirm_note')}</Text>
-            <ProfileField
+            <FormField
               label={t('current_password_label')}
               inputRef={currentPasswordRef}
               value={form.currentPassword}
-              onChangeText={(value) => updateField('currentPassword', value)}
+              onChangeText={handleCurrentPasswordChange}
               error={fieldErrors.currentPassword}
               placeholder={t('current_password_placeholder')}
               autoCapitalize="none"
@@ -325,29 +375,14 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
               returnKeyType="done"
               onSubmitEditing={submit}
               editable={!busy}
-              right={
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={showCurrentPassword ? t('hide_pin_a11y') : t('show_pin_a11y')}
-                  accessibilityState={{ selected: showCurrentPassword, disabled: busy }}
-                  disabled={busy}
-                  hitSlop={8}
-                  onPress={() => setShowCurrentPassword((value) => !value)}
-                  style={({ pressed }) => [styles.eyeButton, pressed && styles.menuRowPressed]}>
-                  <Ionicons
-                    name={showCurrentPassword ? 'eye-off-outline' : 'eye-outline'}
-                    size={22}
-                    color={showCurrentPassword ? COLORS.primaryDeep : COLORS.muted}
-                  />
-                </Pressable>
-              }
+              right={currentPasswordRight}
             />
           </View>
         )}
       </View>
 
       <View style={styles.privacyRow}>
-        <Ionicons accessible={false} name="lock-closed-outline" size={18} color={COLORS.primaryDeep} style={{ marginTop: 2 }} />
+        <Ionicons accessible={false} name="lock-closed-outline" size={18} color={COLORS.primaryDeep} style={styles.privacyIcon} />
         <Text style={styles.privacyText}>{t('privacy_note')}</Text>
       </View>
 
@@ -359,7 +394,7 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
       )}
 
       <View style={styles.actions}>
-        <PrimaryButton title={busy ? t('please_wait') : t('save_changes')} disabled={busy} onPress={submit} />
+        <PrimaryButton title={busy ? t('please_wait') : t('save_changes')} loading={busy} onPress={submit} />
         <SecondaryButton title={t('cancel')} disabled={busy} onPress={handleBack} />
       </View>
     </Page>
@@ -367,28 +402,48 @@ export function EditProfileScreen({ goBack, onSaved, right }) {
 }
 
 export function ProfileScreen({ navigate, admin = false, right, savedNotice = false, onClearNotice }) {
-  const { currentUser: user, state, logout, t } = useApp();
+  const { currentUser: user } = useAuth();
+  const { indexes } = useAppData();
+  const { logout } = useAppActions();
+  const { t } = useI18n();
   const { width, fontScale } = useWindowDimensions();
+
+  const stats = useMemo(() => {
+    const counts = indexes?.userCountsMap?.get(user?.id);
+    return [
+      ...(admin ? [['stat_published_word', indexes?.approvedVihars?.length ?? 0]] : []),
+      ['stat_joined_word', counts?.registered ?? 0],
+      ['stat_checkins_word', counts?.attended ?? 0],
+    ];
+  }, [admin, indexes, user?.id]);
+
+  const handleEditProfile = useCallback(() => {
+    onClearNotice?.();
+    navigate('editProfile');
+  }, [onClearNotice, navigate]);
+
+  const handleSignOut = useCallback(() => {
+    Alert.alert(t('sign_out_confirm_title'), t('sign_out_confirm_body'), [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('sign_out_btn'), style: 'destructive', onPress: logout },
+    ]);
+  }, [t, logout]);
+
+  if (!user) return null;
+
   const narrow = width / fontScale < 360;
   const location = [user.city, user.state].filter(Boolean).join(', ');
   const build = Platform.OS === 'ios' ? release.ios.buildNumber : release.android.versionCode;
-  const stats = [
-    ...(admin ? [['stat_published_word', state.vihars.filter(v => v.createdBy === user.id).length]] : []),
-    ['stat_joined_word', state.registrations.filter(r => r.userId === user.id).length],
-    ['stat_checkins_word', state.attendance.filter(a => a.userId === user.id).length],
-  ];
+
   return (
     <Page title={t(admin ? 'admin_account_title' : 'profile_title')} right={right}>
       {savedNotice && (
-        <View accessibilityLiveRegion="polite" style={styles.savedBanner}>
-          <Ionicons accessible={false} name="checkmark-circle" size={22} color={COLORS.green} />
-          <Text style={styles.savedBannerText}>{t('profile_saved_msg')}</Text>
-        </View>
+        <NoticeBanner tone="success" text={t('profile_saved_msg')} />
       )}
       <View style={styles.infoCard}>
-        <View style={[styles.identity, narrow && { flexDirection: 'column', alignItems: 'flex-start' }]}>
+        <View style={[styles.identity, narrow && styles.identityNarrow]}>
           <Avatar name={user.name} size={60} color={COLORS.primaryDeep} />
-          <View style={{ minWidth: 0, flexShrink: 1, gap: 4 }}>
+          <View style={styles.identityDetails}>
             <Text style={styles.profileName} accessibilityRole="header">{user.name}</Text>
             {!!location && <Text style={styles.profileMeta}>{location}</Text>}
             {!!user.mobile && <Text selectable style={styles.profileMeta}>+91 {user.mobile}</Text>}
@@ -396,7 +451,7 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
             {admin && <RoleBadge role={user.role} />}
           </View>
         </View>
-        <View style={[styles.stats, narrow && { flexDirection: 'column' }]}>
+        <View style={[styles.stats, narrow && styles.statsNarrow]}>
           {stats.map(([key, count]) => (
             <View key={key} style={narrow ? styles.metricRow : styles.metric}>
               <Text style={styles.metricValue}>{count}</Text>
@@ -407,16 +462,18 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
         <SecondaryButton
           icon="create-outline"
           title={t('edit_profile')}
-          onPress={() => { onClearNotice?.(); navigate('editProfile'); }}
+          onPress={handleEditProfile}
         />
       </View>
       <LanguageSwitcher />
-      <LinkGroup title={t('profile_seva')} links={PROFILE_LINKS.slice(0,3)} navigate={navigate} />
-      <LinkGroup title={t('profile_community')} links={PROFILE_LINKS.slice(3)} navigate={navigate} />
-      <SecondaryButton title={t('sign_out_btn')} danger style={styles.signOutButton}
-        onPress={() => Alert.alert(t('sign_out_confirm_title'), t('sign_out_confirm_body'), [
-          { text: t('cancel'), style: 'cancel' }, { text: t('sign_out_btn'), style: 'destructive', onPress: logout },
-        ])} />
+      <LinkGroup title={t('profile_seva')} links={SEVA_LINKS} navigate={navigate} />
+      <LinkGroup title={t('profile_community')} links={COMMUNITY_LINKS} navigate={navigate} />
+      <SecondaryButton
+        title={t('sign_out_btn')}
+        danger
+        style={styles.signOutButton}
+        onPress={handleSignOut}
+      />
       <Text style={styles.version}>{release.name} · v{release.version} ({build})</Text>
     </Page>
   );
@@ -427,40 +484,30 @@ const styles = StyleSheet.create({
   infoCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, padding: 18, gap: 16 },
   cardHeading: { fontFamily: FONTS.display, fontSize: 22, lineHeight: 28, letterSpacing: -0.3, color: COLORS.ink },
   identity: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  identityText: { flex: 1, minWidth: 0, gap: 3 },
+  identityNarrow: { flexDirection: 'column', alignItems: 'flex-start' },
+  identityDetails: { minWidth: 0, flexShrink: 1, gap: 4 },
   profileName: { fontFamily: FONTS.display, fontSize: 26, lineHeight: 32, letterSpacing: -0.3, color: COLORS.ink },
   profileMeta: { fontFamily: FONTS.regular, fontSize: 17, lineHeight: 24, color: COLORS.muted },
   version: { textAlign: 'center', color: COLORS.muted, fontFamily: FONTS.regular, fontSize: 13 },
   stats: { borderTopWidth: 1, borderColor: COLORS.border, paddingTop: 14, flexDirection: 'row', gap: 10 },
+  statsNarrow: { flexDirection: 'column' },
   metric: { flex: 1, alignItems: 'center' },
   metricRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   metricValue: { fontFamily: FONTS.display, fontSize: 24, lineHeight: 30, color: COLORS.primaryDeep },
   metricLabel: { fontFamily: FONTS.medium, fontSize: 14, lineHeight: 21, textAlign: 'center', color: COLORS.ink, flexShrink: 1 },
   signOutButton: { backgroundColor: COLORS.card, borderRadius: 8 },
+  linkGroup: { gap: 10 },
   sectionTitle: { fontFamily: FONTS.display, fontSize: 24, lineHeight: 31, letterSpacing: -0.3, color: COLORS.ink },
   list: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 18 },
   menuRow: { flexDirection: 'row', alignItems: 'center', gap: 14, minHeight: 56, paddingVertical: 12 },
   menuRowDivider: { borderTopWidth: 1, borderTopColor: COLORS.border },
   menuRowPressed: { opacity: 0.6 },
   menuLabel: { flex: 1, minWidth: 0, fontFamily: FONTS.bold, fontSize: 17, lineHeight: 24, color: COLORS.ink },
-  savedBanner: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: COLORS.greenBg, borderWidth: 1, borderColor: COLORS.green, borderRadius: 12, padding: 14 },
-  savedBannerText: { flex: 1, fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: COLORS.green },
-  fieldWrap: { gap: 0 },
-  labelRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginBottom: 8 },
-  fieldLabel: { fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: COLORS.ink, flexShrink: 1 },
-  labelHint: { fontFamily: FONTS.regular, fontSize: 13, lineHeight: 18, color: COLORS.muted },
-  inputShell: { flexDirection: 'row', alignItems: 'center', minHeight: 56, backgroundColor: COLORS.card, borderWidth: 1.5, borderColor: '#c7c7c7', borderRadius: 8, paddingHorizontal: 14 },
-  inputShellFocused: { borderWidth: 2, borderColor: COLORS.primaryDeep },
-  inputShellError: { borderColor: COLORS.red },
-  input: { flex: 1, minHeight: 54, paddingVertical: 12, fontFamily: FONTS.regular, fontSize: 18, lineHeight: 24, color: COLORS.ink },
-  inputPrefix: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch' },
-  inputPrefixText: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 22, color: COLORS.ink, marginRight: 10 },
-  inputPrefixDivider: { width: 1, alignSelf: 'stretch', backgroundColor: COLORS.border, marginVertical: 10, marginRight: 12 },
-  fieldError: { fontFamily: FONTS.regular, fontSize: 14, lineHeight: 20, color: COLORS.red, marginTop: 6 },
   eyeButton: { width: 48, minHeight: 54, alignItems: 'center', justifyContent: 'center', marginRight: -6 },
   helperNote: { fontFamily: FONTS.regular, fontSize: 15, lineHeight: 22, color: COLORS.muted },
   confirmBlock: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 14, gap: 12 },
   privacyRow: { flexDirection: 'row', gap: 10, backgroundColor: COLORS.cream, borderWidth: 1, borderColor: COLORS.border, borderRadius: 8, padding: 12 },
+  privacyIcon: { marginTop: 2 },
   privacyText: { flex: 1, fontFamily: FONTS.regular, fontSize: 14, lineHeight: 20, color: COLORS.muted },
   errorBox: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, backgroundColor: COLORS.redBg, borderWidth: 1, borderColor: COLORS.red, borderRadius: 8, padding: 12 },
   errorText: { flex: 1, fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: COLORS.red },

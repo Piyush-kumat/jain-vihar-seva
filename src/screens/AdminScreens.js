@@ -1,12 +1,14 @@
 import Text from '../components/AppText';
 import { GoogleMapsButton, PlaceField, RoutePreview } from '../components/WalkingMap';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, Keyboard, Platform, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BackHandler, Keyboard, Platform, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import DateTimePicker from '@react-native-community/datetimepicker';
-import { Ionicons } from '@expo/vector-icons';
-import { Page } from '../components/Accessible';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { FlashList } from '@shopify/flash-list';
+import { ListPage, Page } from '../components/Accessible';
+import { AnimatedPressable, hapticError, hapticLight, hapticSelection, hapticSuccess, NoticeBanner } from '../components/motion';
 import { Avatar, EmptyState, Field, PrimaryButton, RoleBadge, SecondaryButton, StatCard, StatusBadge } from '../components/ui';
-import { useApp } from '../store/AppContext';
+import { useAppActions, useAppData, useI18n } from '../store/AppContext';
 import { COLORS, FONTS, formatDate, todayISO } from '../theme';
 
 // Admin-only screens used inside the admin shell (AdminAppScreens.js):
@@ -15,7 +17,20 @@ import { COLORS, FONTS, formatDate, todayISO } from '../theme';
 // Mistral tokens (DESIGN.md): cream page, white 12px panels, 8px controls,
 // Plus Jakarta Sans display over Manrope body. No bottom stripe, no Alerts button.
 
-function Section({ step, title, children }) {
+const EMPTY_LIST = Object.freeze([]);
+const STEPS = Object.freeze([1, 2, 3, 4]);
+const A11Y_DISABLED = Object.freeze({ disabled: true });
+const A11Y_ENABLED = Object.freeze({ disabled: false });
+const A11Y_SELECTED = Object.freeze({ selected: true });
+const A11Y_UNSELECTED = Object.freeze({ selected: false });
+const A11Y_CHECKED = Object.freeze({ checked: true });
+const A11Y_UNCHECKED = Object.freeze({ checked: false });
+
+const mapGet = (col, key) => (col instanceof Map ? col.get(key) : col?.[key]);
+const keyById = r => r.id;
+const ListRowSeparator = () => <View style={s.listSeparator} />;
+
+const Section = memo(function Section({ step, title, children }) {
   return (
     <View style={s.card}>
       <View style={s.sectionHead}>
@@ -27,21 +42,104 @@ function Section({ step, title, children }) {
       {children}
     </View>
   );
-}
+});
 
-function ReviewRow({ icon, label, value }) {
+const ReviewRow = memo(function ReviewRow({ icon, label, value }) {
   return (
     <View style={s.reviewRow}>
       <Ionicons accessible={false} name={icon} size={24} color={COLORS.primaryDeep} style={s.reviewIcon} />
-      <View style={{ flex: 1, minWidth: 0 }}>
+      <View style={s.flexCol0}>
         <Text style={s.reviewLabel}>{label}</Text>
         <Text style={s.reviewValue}>{value}</Text>
       </View>
     </View>
   );
-}
+});
 
-function SaintSectionCard({
+const Stepper = memo(function Stepper({
+  label,
+  value,
+  onChangeText,
+  onStep,
+  decreaseLabel,
+  increaseLabel,
+  decDisabled,
+  incDisabled,
+}) {
+  const handleDec = useCallback(() => {
+    hapticSelection();
+    onStep(-1);
+  }, [onStep]);
+
+  const handleInc = useCallback(() => {
+    hapticSelection();
+    onStep(1);
+  }, [onStep]);
+
+  return (
+    <View style={s.stepperWrap}>
+      <Text style={s.dateLabel}>{label}</Text>
+      <View style={s.stepperRow}>
+        <AnimatedPressable
+          pressScale={0.96}
+          accessibilityRole="button"
+          accessibilityLabel={decreaseLabel}
+          accessibilityState={decDisabled ? A11Y_DISABLED : A11Y_ENABLED}
+          disabled={decDisabled}
+          onPress={handleDec}
+          style={[s.stepperBtn, decDisabled && s.stepperBtnDisabled]}
+        >
+          <Ionicons accessible={false} name="remove" size={24} color={decDisabled ? COLORS.muted : COLORS.primaryDeep} />
+        </AnimatedPressable>
+        <TextInput
+          value={value}
+          onChangeText={onChangeText}
+          keyboardType="number-pad"
+          maxLength={3}
+          textAlign="center"
+          allowFontScaling
+          placeholder="0"
+          placeholderTextColor="#6b6b6b"
+          accessibilityLabel={label}
+          style={s.stepperInput}
+        />
+        <AnimatedPressable
+          pressScale={0.96}
+          accessibilityRole="button"
+          accessibilityLabel={increaseLabel}
+          accessibilityState={incDisabled ? A11Y_DISABLED : A11Y_ENABLED}
+          disabled={incDisabled}
+          onPress={handleInc}
+          style={[s.stepperBtn, incDisabled && s.stepperBtnDisabled]}
+        >
+          <Ionicons accessible={false} name="add" size={24} color={incDisabled ? COLORS.muted : COLORS.primaryDeep} />
+        </AnimatedPressable>
+      </View>
+    </View>
+  );
+});
+
+const SaintChip = memo(function SaintChip({ name, picked, onPick }) {
+  const handlePress = useCallback(() => {
+    hapticSelection();
+    onPick(name);
+  }, [onPick, name]);
+
+  return (
+    <AnimatedPressable
+      pressScale={0.96}
+      accessibilityRole="button"
+      accessibilityState={picked ? A11Y_SELECTED : A11Y_UNSELECTED}
+      accessibilityLabel={name}
+      onPress={handlePress}
+      style={[s.quickChip, picked && s.quickChipActive]}
+    >
+      <Text style={[s.quickChipText, picked && s.quickChipTextActive]}>{name}</Text>
+    </AnimatedPressable>
+  );
+});
+
+const SaintSectionCard = memo(function SaintSectionCard({
   icon,
   title,
   nameLabel,
@@ -60,6 +158,7 @@ function SaintSectionCard({
   decDisabled,
   incDisabled,
 }) {
+  const trimmedName = nameValue.trim();
   return (
     <View style={s.saintPanel}>
       <View style={s.saintPanelHead}>
@@ -80,67 +179,198 @@ function SaintSectionCard({
           <Text style={s.quickPickHint}>{quickPickHint}</Text>
           <View style={s.quickPickRow}>
             {saints.map(st => {
-              const picked = nameValue.trim() === String(st.name).trim();
+              const picked = trimmedName === String(st.name).trim();
               return (
-                <Pressable
+                <SaintChip
                   key={st.id || st.name}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: picked }}
-                  accessibilityLabel={st.name}
-                  onPress={() => onQuickPick(st.name)}
-                  style={({ pressed }) => [s.quickChip, picked && s.quickChipActive, pressed && s.pressed]}
-                >
-                  <Text style={[s.quickChipText, picked && s.quickChipTextActive]}>{st.name}</Text>
-                </Pressable>
+                  name={st.name}
+                  picked={picked}
+                  onPick={onQuickPick}
+                />
               );
             })}
           </View>
         </View>
       )}
-      <View style={s.stepperWrap}>
-        <Text style={s.dateLabel}>{countLabel}</Text>
-        <View style={s.stepperRow}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={decreaseLabel}
-            accessibilityState={{ disabled: decDisabled }}
-            disabled={decDisabled}
-            onPress={() => onStepCount(-1)}
-            style={({ pressed }) => [s.stepperBtn, decDisabled && s.stepperBtnDisabled, pressed && !decDisabled && s.pressed]}
-          >
-            <Ionicons accessible={false} name="remove" size={24} color={decDisabled ? COLORS.muted : COLORS.primaryDeep} />
-          </Pressable>
-          <TextInput
-            value={countValue}
-            onChangeText={onCountChange}
-            keyboardType="number-pad"
-            maxLength={3}
-            textAlign="center"
-            allowFontScaling
-            placeholder="0"
-            placeholderTextColor="#6b6b6b"
-            accessibilityLabel={countLabel}
-            style={s.stepperInput}
-          />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={increaseLabel}
-            accessibilityState={{ disabled: incDisabled }}
-            disabled={incDisabled}
-            onPress={() => onStepCount(1)}
-            style={({ pressed }) => [s.stepperBtn, incDisabled && s.stepperBtnDisabled, pressed && !incDisabled && s.pressed]}
-          >
-            <Ionicons accessible={false} name="add" size={24} color={incDisabled ? COLORS.muted : COLORS.primaryDeep} />
-          </Pressable>
-        </View>
-      </View>
+      <Stepper
+        label={countLabel}
+        value={countValue}
+        onChangeText={onCountChange}
+        onStep={onStepCount}
+        decreaseLabel={decreaseLabel}
+        increaseLabel={increaseLabel}
+        decDisabled={decDisabled}
+        incDisabled={incDisabled}
+      />
     </View>
   );
-}
+});
+
+const SanghRadioRow = memo(function SanghRadioRow({ id, name, selected, onSelect }) {
+  const handlePress = useCallback(() => {
+    hapticSelection();
+    onSelect(id);
+  }, [onSelect, id]);
+
+  return (
+    <AnimatedPressable
+      accessibilityRole="radio"
+      accessibilityState={selected ? A11Y_CHECKED : A11Y_UNCHECKED}
+      accessibilityLabel={name}
+      style={s.radio}
+      onPress={handlePress}
+    >
+      <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={26} color={COLORS.primaryDeep} />
+      <Text style={[s.body, s.flex1]}>{name}</Text>
+    </AnimatedPressable>
+  );
+});
+
+const MemberViharRow = memo(function MemberViharRow({ item, onPress, t }) {
+  const regText = t('registered_on', { date: item.registeredDate });
+  const statusText = item.checkInCount > 0
+    ? t('checked_in_on', { dates: item.datesText })
+    : t('not_checked_in_words');
+  const a11yLabel = `${item.title}. ${regText}. ${statusText}`;
+
+  const handlePress = useCallback(() => {
+    onPress(item.viharId);
+  }, [onPress, item.viharId]);
+
+  return (
+    <AnimatedPressable
+      pressScale={0.985}
+      accessibilityRole="button"
+      accessibilityLabel={a11yLabel}
+      onPress={handlePress}
+      style={[s.card, s.row]}
+    >
+      <View style={s.flexCol4}>
+        <Text style={s.title}>{item.title}</Text>
+        <Text style={s.meta}>
+          {regText}{item.isPublisher ? ` · ${t('published_by_member_word')}` : ''}
+        </Text>
+        <Text style={s.body}>{statusText}</Text>
+      </View>
+      <Ionicons accessible={false} name="chevron-forward" color={COLORS.primaryDeep} size={26} />
+    </AnimatedPressable>
+  );
+});
 
 export function MemberScreen({ userId, goBack, navigate }) {
-  const { state, userById, t, language } = useApp();
-  const member = userById(userId);
+  const { t, language } = useI18n();
+  const { indexes, userById } = useAppData();
+  const { width } = useWindowDimensions();
+  const narrow = width < 340;
+  const wide = width >= 600;
+
+  const member = userById ? userById(userId) : mapGet(indexes?.usersById, userId);
+
+  const joined = useMemo(() => {
+    const list = mapGet(indexes?.regsByUser, userId);
+    return Array.isArray(list) ? list : EMPTY_LIST;
+  }, [indexes, userId]);
+
+  const records = useMemo(() => {
+    const list = mapGet(indexes?.attByUser, userId);
+    return Array.isArray(list) ? list : EMPTY_LIST;
+  }, [indexes, userId]);
+
+  // Single O(A_user) pass to group attendance counts and formatted dates per vihar.
+  const { attCountByVihar, attDatesByVihar } = useMemo(() => {
+    const countMap = new Map();
+    const datesMap = new Map();
+    for (let i = 0; i < records.length; i++) {
+      const a = records[i];
+      const vid = a.viharId;
+      countMap.set(vid, (countMap.get(vid) || 0) + 1);
+      const formatted = formatDate(a.date, language);
+      const prev = datesMap.get(vid);
+      datesMap.set(vid, prev ? `${prev}, ${formatted}` : formatted);
+    }
+    return { attCountByVihar: countMap, attDatesByVihar: datesMap };
+  }, [records, language]);
+
+  // O(J) resolution against indexes.viharsById and pre-grouped attendance maps.
+  const joinedRows = useMemo(() => {
+    const viharsById = indexes?.viharsById;
+    const rows = [];
+    for (let i = 0; i < joined.length; i++) {
+      const r = joined[i];
+      const v = mapGet(viharsById, r.viharId);
+      if (!v) continue;
+      rows.push({
+        id: r.id,
+        viharId: v.id,
+        title: v.title,
+        registeredDate: formatDate(r.createdAt, language),
+        isPublisher: v.createdBy === userId,
+        checkInCount: attCountByVihar.get(r.viharId) || 0,
+        datesText: attDatesByVihar.get(r.viharId) || '',
+      });
+    }
+    return rows;
+  }, [joined, indexes, userId, language, attCountByVihar, attDatesByVihar]);
+
+  const handleOpenVihar = useCallback(viharId => {
+    hapticLight();
+    navigate('manage', { viharId });
+  }, [navigate]);
+
+  const renderViharRow = useCallback(({ item }) => (
+    <MemberViharRow item={item} onPress={handleOpenVihar} t={t} />
+  ), [handleOpenVihar, t]);
+
+  const listContentStyle = useMemo(() => ({
+    paddingHorizontal: narrow ? 14 : wide ? 28 : 18,
+    paddingTop: 18,
+    paddingBottom: 36,
+  }), [narrow, wide]);
+
+  const listHeader = useMemo(() => {
+    if (!member) return null;
+    const memberMeta = [
+      member.joinedAt ? t('joined_on', { date: formatDate(member.joinedAt, language) }) : null,
+      member.lastSignIn ? t('last_signin_on', { date: formatDate(member.lastSignIn, language) }) : t('no_signin_word'),
+    ].filter(Boolean).join(' · ');
+    return (
+      <View style={s.listHeader}>
+        <View style={s.card}>
+          <View style={s.memberHead}>
+            <Avatar name={member.name} size={64} color={COLORS.primaryDeep} />
+            <View style={s.flexCol4}>
+              <Text style={s.heading} accessibilityRole="header">{member.name}</Text>
+              <Text style={s.body}>{[member.city, member.state].filter(Boolean).join(', ')}</Text>
+              {!!member.mobile && <Text selectable style={s.body}>+91 {member.mobile}</Text>}
+            </View>
+          </View>
+          <View style={s.badgeRow}>
+            <RoleBadge role={member.role} />
+            <StatusBadge status={member.status} />
+          </View>
+          <Text style={s.meta}>{memberMeta}</Text>
+        </View>
+
+        <View style={s.statsRow}>
+          <StatCard value={joined.length} label={t('vihars_joined_word')} icon="footsteps-outline" />
+          <StatCard value={records.length} label={t('stat_checkins_word')} icon="checkmark-circle-outline" />
+        </View>
+
+        <Text style={s.heading} accessibilityRole="header">
+          {t('member_vihars_joined_title', { count: joined.length })}
+        </Text>
+      </View>
+    );
+  }, [member, joined.length, records.length, t, language]);
+
+  const listEmpty = useMemo(() => (
+    <EmptyState
+      icon="footsteps-outline"
+      title={t('no_registrations_title')}
+      body={t('no_registrations_body')}
+    />
+  ), [t]);
+
   if (!member) {
     return (
       <Page title={t('member_profile_title')} goBack={goBack}>
@@ -148,58 +378,21 @@ export function MemberScreen({ userId, goBack, navigate }) {
       </Page>
     );
   }
-  const joined = state.registrations.filter(r => r.userId === userId);
-  const records = state.attendance.filter(a => a.userId === userId);
+
   return (
-    <Page title={t('member_profile_title')} goBack={goBack}>
-      <View style={s.card}>
-        <View style={s.memberHead}>
-          <Avatar name={member.name} size={64} color={COLORS.primaryDeep} />
-          <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-            <Text style={s.heading} accessibilityRole="header">{member.name}</Text>
-            <Text style={s.body}>{[member.city, member.state].filter(Boolean).join(', ')}</Text>
-            {!!member.mobile && <Text selectable style={s.body}>+91 {member.mobile}</Text>}
-          </View>
-        </View>
-        <View style={s.badgeRow}>
-          <RoleBadge role={member.role} />
-          <StatusBadge status={member.status} />
-        </View>
-        <Text style={s.meta}>
-          {[member.joinedAt ? t('joined_on', { date: formatDate(member.joinedAt, language) }) : null,
-            member.lastSignIn ? t('last_signin_on', { date: formatDate(member.lastSignIn, language) }) : t('no_signin_word')]
-            .filter(Boolean).join(' · ')}
-        </Text>
-      </View>
-
-      <View style={s.statsRow}>
-        <StatCard value={joined.length} label={t('vihars_joined_word')} icon="footsteps-outline" />
-        <StatCard value={records.length} label={t('stat_checkins_word')} icon="checkmark-circle-outline" />
-      </View>
-
-      <Text style={s.heading} accessibilityRole="header">{t('member_vihars_joined_title', { count: joined.length })}</Text>
-      {!joined.length && (
-        <EmptyState icon="footsteps-outline" title={t('no_registrations_title')}
-          body={t('no_registrations_body')} />
-      )}
-      {joined.map(r => {
-        const v = state.vihars.find(v => v.id === r.viharId);
-        const dates = records.filter(a => a.viharId === r.viharId).map(a => formatDate(a.date, language));
-        return v && (
-          <Pressable key={r.id} accessibilityRole="button"
-            accessibilityLabel={`${v.title}. ${t('registered_on', { date: formatDate(r.createdAt, language) })}. ${dates.length ? t('checked_in_on', { dates: dates.join(', ') }) : t('not_checked_in_words')}`}
-            onPress={() => navigate('manage', { viharId: v.id })}
-            style={({ pressed }) => [s.card, s.row, pressed && s.pressed]}>
-            <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
-              <Text style={s.title}>{v.title}</Text>
-              <Text style={s.meta}>{t('registered_on', { date: formatDate(r.createdAt, language) })}{v.createdBy === userId ? ` · ${t('published_by_member_word')}` : ''}</Text>
-              <Text style={s.body}>{dates.length ? t('checked_in_on', { dates: dates.join(', ') }) : t('not_checked_in_words')}</Text>
-            </View>
-            <Ionicons accessible={false} name="chevron-forward" color={COLORS.primaryDeep} size={26} />
-          </Pressable>
-        );
-      })}
-    </Page>
+    <ListPage title={t('member_profile_title')} goBack={goBack} padded={false}>
+      <FlashList
+        data={joinedRows}
+        extraData={language}
+        keyExtractor={keyById}
+        renderItem={renderViharRow}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ItemSeparatorComponent={ListRowSeparator}
+        contentContainerStyle={listContentStyle}
+        keyboardShouldPersistTaps="handled"
+      />
+    </ListPage>
   );
 }
 
@@ -215,24 +408,28 @@ const isoOf = (d) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 
-function DateField({ label, value, onPress }) {
-  const { t, language } = useApp();
+const DateField = memo(function DateField({ label, value, onPress }) {
+  const { t, language } = useI18n();
   const picked = validDate(value);
+  const displayValue = picked ? formatDate(value, language) : t('select_date_word');
   return (
     <View style={s.dateWrap}>
       <Text style={s.dateLabel}>{label}</Text>
-      <Pressable accessibilityRole="button" accessibilityState={{ selected: picked }}
-        accessibilityLabel={`${label}: ${picked ? formatDate(value, language) : t('select_date_word')}`}
+      <AnimatedPressable
+        accessibilityRole="button"
+        accessibilityState={picked ? A11Y_SELECTED : A11Y_UNSELECTED}
+        accessibilityLabel={`${label}: ${displayValue}`}
         accessibilityHint={t('opens_date_picker_hint')}
         onPress={onPress}
-        style={({ pressed }) => [s.dateButton, pressed && s.pressed]}>
+        style={s.dateButton}
+      >
         <Ionicons accessible={false} name="calendar-outline" size={24} color={COLORS.primaryDeep} />
-        <Text style={s.dateButtonText}>{picked ? formatDate(value, language) : t('select_date_word')}</Text>
+        <Text style={s.dateButtonText}>{displayValue}</Text>
         <Ionicons accessible={false} name="chevron-down" size={22} color={COLORS.muted} />
-      </Pressable>
+      </AnimatedPressable>
     </View>
   );
-}
+});
 
 const START_SLOTS = [
   { key: 'morning', labelKey: 'slot_morning', icon: 'sunny-outline' },
@@ -241,54 +438,82 @@ const START_SLOTS = [
 ];
 const START_SLOT_MAP = Object.fromEntries(START_SLOTS.map(item => [item.key, item]));
 
-function StartSlotDropdown({ value, open, setOpen, onSelect }) {
-  const { t } = useApp();
+const StartSlotOption = memo(function StartSlotOption({ itemKey, label, icon, active, showSep, onPick }) {
+  const handlePress = useCallback(() => {
+    Keyboard.dismiss();
+    hapticSelection();
+    onPick(itemKey);
+  }, [onPick, itemKey]);
+
+  return (
+    <AnimatedPressable
+      accessibilityRole="radio"
+      accessibilityState={active ? A11Y_CHECKED : A11Y_UNCHECKED}
+      accessibilityLabel={label}
+      onPress={handlePress}
+      style={[
+        s.dropdownItem,
+        showSep && s.dropdownItemSep,
+        active && s.dropdownItemActive,
+      ]}
+    >
+      <Ionicons accessible={false} name={icon} size={22} color={active ? COLORS.primaryDeep : COLORS.muted} />
+      <Text style={[s.dropdownItemText, active && s.dropdownItemTextActive]}>{label}</Text>
+      {active && <Ionicons accessible={false} name="checkmark" size={22} color={COLORS.primaryDeep} />}
+    </AnimatedPressable>
+  );
+});
+
+const StartSlotDropdown = memo(function StartSlotDropdown({ value, open, setOpen, onSelect }) {
+  const { t } = useI18n();
   const selected = START_SLOT_MAP[value] || null;
+  const triggerState = useMemo(() => ({ expanded: open, selected: !!selected }), [open, selected]);
+
+  const handleToggle = useCallback(() => {
+    Keyboard.dismiss();
+    hapticLight();
+    setOpen(!open);
+  }, [open, setOpen]);
+
+  const handlePick = useCallback(key => {
+    onSelect(key);
+    setOpen(false);
+  }, [onSelect, setOpen]);
+
   return (
     <View style={s.dropdownWrap}>
       <Text style={s.dateLabel}>{t('start_slot_label')}</Text>
-      <Pressable
+      <AnimatedPressable
         accessibilityRole="button"
         accessibilityLabel={`${t('start_slot_label')}: ${selected ? t(selected.labelKey) : t('start_slot_placeholder')}`}
-        accessibilityState={{ expanded: open, selected: !!selected }}
-        onPress={() => { Keyboard.dismiss(); setOpen(!open); }}
-        style={({ pressed }) => [s.dateButton, open && s.dropdownTriggerOpen, pressed && s.pressed]}
+        accessibilityState={triggerState}
+        onPress={handleToggle}
+        style={[s.dateButton, open && s.dropdownTriggerOpen]}
       >
         <Ionicons accessible={false} name={selected ? selected.icon : 'time-outline'} size={24} color={COLORS.primaryDeep} />
         <Text style={[s.dateButtonText, !selected && s.dropdownPlaceholder]}>
           {selected ? t(selected.labelKey) : t('start_slot_placeholder')}
         </Text>
         <Ionicons accessible={false} name={open ? 'chevron-up' : 'chevron-down'} size={22} color={COLORS.muted} />
-      </Pressable>
+      </AnimatedPressable>
       {open && (
         <View style={s.dropdownList} accessibilityRole="radiogroup" accessibilityLabel={t('start_slot_label')}>
-          {START_SLOTS.map((item, idx) => {
-            const active = item.key === value;
-            return (
-              <Pressable
-                key={item.key}
-                accessibilityRole="radio"
-                accessibilityState={{ checked: active }}
-                accessibilityLabel={t(item.labelKey)}
-                onPress={() => { Keyboard.dismiss(); onSelect(item.key); setOpen(false); }}
-                style={({ pressed }) => [
-                  s.dropdownItem,
-                  idx > 0 && s.dropdownItemSep,
-                  active && s.dropdownItemActive,
-                  pressed && s.pressed,
-                ]}
-              >
-                <Ionicons accessible={false} name={item.icon} size={22} color={active ? COLORS.primaryDeep : COLORS.muted} />
-                <Text style={[s.dropdownItemText, active && s.dropdownItemTextActive]}>{t(item.labelKey)}</Text>
-                {active && <Ionicons accessible={false} name="checkmark" size={22} color={COLORS.primaryDeep} />}
-              </Pressable>
-            );
-          })}
+          {START_SLOTS.map((item, idx) => (
+            <StartSlotOption
+              key={item.key}
+              itemKey={item.key}
+              label={t(item.labelKey)}
+              icon={item.icon}
+              active={item.key === value}
+              showSep={idx > 0}
+              onPick={handlePick}
+            />
+          ))}
         </View>
       )}
     </View>
   );
-}
+});
 
 let nextRowId = 1;
 const makeRow = (fields = {}) => ({
@@ -364,14 +589,194 @@ function reconcileRow(row, oldPins, newPins, extra = {}) {
   };
 }
 
+const parseCount = raw => {
+  const digits = String(raw ?? '').trim();
+  return /^\d+$/.test(digits) ? Number(digits) : null;
+};
+
+const RouteDayCard = memo(function RouteDayCard({
+  row,
+  index,
+  fromText,
+  originPoint,
+  biasPoint,
+  isMultiDay,
+  onChangePlace,
+  onAutofillKm,
+  onCalcFail,
+  onStartEditKm,
+  onEditKm,
+  onRecalcDay,
+  onRemoveDay,
+}) {
+  const { t } = useI18n();
+  const rowId = row.id;
+
+  const pins = useMemo(
+    () => (originPoint && validPoint(row.point) ? [originPoint, row.point] : undefined),
+    [originPoint, row.point],
+  );
+
+  const handlePlaceChange = useCallback((text, point, meta) => {
+    onChangePlace(index, text, point, meta);
+  }, [onChangePlace, index]);
+
+  const handleDistance = useCallback((km, meta) => {
+    onAutofillKm(rowId, km, meta);
+  }, [onAutofillKm, rowId]);
+
+  const handleFail = useCallback(() => {
+    onCalcFail(rowId);
+  }, [onCalcFail, rowId]);
+
+  const handleStartEditKm = useCallback(() => {
+    hapticLight();
+    onStartEditKm(rowId);
+  }, [onStartEditKm, rowId]);
+
+  const handleEditKm = useCallback(text => {
+    onEditKm(rowId, text);
+  }, [onEditKm, rowId]);
+
+  const handleRecalc = useCallback(() => {
+    hapticLight();
+    onRecalcDay(rowId);
+  }, [onRecalcDay, rowId]);
+
+  const handleRemove = useCallback(() => {
+    onRemoveDay(index);
+  }, [onRemoveDay, index]);
+
+  const toText = String(row.to || '').trim();
+  const fromLabel = fromText || t(index === 0 ? 'starting_city_word' : 'previous_stop_word');
+  const toLabel = toText || t('destination_word');
+  const hasKm = Number(row.km) > 0;
+  const showManualInput = !pins || row.failed || row.editingKm || row.manual;
+
+  return (
+    <View style={s.dayBlock}>
+      <Text style={s.title}>
+        {t('day_heading', { n: index + 1, from: fromLabel, to: toLabel })}
+      </Text>
+      <PlaceField
+        label={t('destination_label')}
+        value={row.to}
+        point={row.point}
+        biasPoint={biasPoint}
+        onChange={handlePlaceChange}
+      />
+      <RoutePreview
+        key={row.calcVersion || 0}
+        pins={pins}
+        from={fromText}
+        to={toText}
+        dayNumber={index + 1}
+        showDirections={false}
+        showDistanceCaption={false}
+        collapsible={isMultiDay}
+        defaultExpanded={!isMultiDay}
+        onDistance={handleDistance}
+        onFail={handleFail}
+      />
+      {!showManualInput ? (
+        <View style={s.kmBox}>
+          <View style={s.kmHeader}>
+            <Ionicons accessible={false} name="footsteps-outline" size={24} color={COLORS.primaryDeep} />
+            {hasKm ? (
+              <View style={s.flexCol2}>
+                <Text style={s.kmValue}>{row.km} km</Text>
+                <Text style={s.kmNote}>
+                  {row.estimated ? t('distance_estimated_note') : t('distance_auto_note')}
+                </Text>
+              </View>
+            ) : (
+              <Text style={s.kmText}>{t('distance_waiting')}</Text>
+            )}
+          </View>
+          <View style={s.kmActions}>
+            <AnimatedPressable
+              accessibilityRole="button"
+              accessibilityLabel={t('edit_distance')}
+              onPress={handleStartEditKm}
+              style={s.kmActionBtn}
+            >
+              <Ionicons accessible={false} name="create-outline" size={18} color={COLORS.primaryDeep} />
+              <Text style={s.kmActionText}>{t('edit_distance')}</Text>
+            </AnimatedPressable>
+            {hasKm && (row.preserveKm || row.estimated) && (
+              <AnimatedPressable
+                accessibilityRole="button"
+                accessibilityLabel={t('recalc_distance')}
+                onPress={handleRecalc}
+                style={s.kmActionBtn}
+              >
+                <Ionicons accessible={false} name="refresh-outline" size={18} color={COLORS.primaryDeep} />
+                <Text style={s.kmActionText}>{t('recalc_distance')}</Text>
+              </AnimatedPressable>
+            )}
+          </View>
+        </View>
+      ) : (
+        <>
+          {(!pins || row.failed) && (
+            <Text style={s.kmHint}>{row.failed ? t('distance_manual_hint') : t('distance_map_needed')}</Text>
+          )}
+          <Field
+            label={t('distance_km_label')}
+            keyboardType="decimal-pad"
+            value={row.km}
+            onChangeText={handleEditKm}
+          />
+          {!!pins && (
+            <View style={s.kmActions}>
+              <AnimatedPressable
+                accessibilityRole="button"
+                accessibilityLabel={t('recalc_distance')}
+                onPress={handleRecalc}
+                style={s.kmActionBtn}
+              >
+                <Ionicons accessible={false} name="refresh-outline" size={18} color={COLORS.primaryDeep} />
+                <Text style={s.kmActionText}>{t('recalc_distance')}</Text>
+              </AnimatedPressable>
+            </View>
+          )}
+        </>
+      )}
+      {(pins || (fromText && toText)) && (
+        <GoogleMapsButton
+          pins={pins}
+          from={fromText}
+          to={toText}
+          dayNumber={index + 1}
+          label={t('verify_in_google_maps')}
+          compact
+        />
+      )}
+      {isMultiDay && (
+        <SecondaryButton
+          title={t('remove_day_btn', { n: index + 1 })}
+          danger
+          small
+          onPress={handleRemove}
+        />
+      )}
+    </View>
+  );
+});
+
 export function PublishScreen({ active, goBack, onPublished, initial }) {
-  const { state, createVihar, editVihar, t, tp, language } = useApp();
-  const sanghs = state?.sanghs || [];
-  const approvedSaints = (state?.saints || []).filter(st => (!st.status || st.status === 'approved') && String(st.name || '').trim());
-  const isSadhviProfile = st => /sadhvi|साध्वी/i.test(String(st.name || ''));
-  const approvedSadhuSaints = approvedSaints.filter(st => !isSadhviProfile(st));
-  const approvedSadhviSaints = approvedSaints.filter(st => isSadhviProfile(st));
-  const [form, setForm] = useState(initial ? {
+  const { t, tp, language } = useI18n();
+  const { state, indexes, sanghById } = useAppData();
+  const { createVihar, editVihar } = useAppActions();
+  const { width } = useWindowDimensions();
+  const narrow = width < 340;
+  const wide = width >= 600;
+
+  const sanghs = indexes?.approvedSanghs ?? state?.sanghs ?? EMPTY_LIST;
+  const approvedSadhuSaints = indexes?.approvedSadhuSaints ?? EMPTY_LIST;
+  const approvedSadhviSaints = indexes?.approvedSadhviSaints ?? EMPTY_LIST;
+
+  const [form, setForm] = useState(() => (initial ? {
     title: initial.title,
     sadhuName: initial.sadhuName || '',
     sadhuCount: initial.sadhuCount != null ? String(initial.sadhuCount) : '',
@@ -397,8 +802,8 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     sanghId: sanghs[0]?.id,
     schedule: '',
     routeNote: '',
-  });
-  const [route, setRoute] = useState(() => initial?.routeSegments?.length
+  }));
+  const [route, setRoute] = useState(() => (initial?.routeSegments?.length
     ? initial.routeSegments.map(r => makeRow({
       to: r.to || '',
       km: r.km != null ? String(r.km) : '',
@@ -406,8 +811,8 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       origin: normalizePoint(r.pins?.[0]) ?? undefined,
       preserveKm: true,
     }))
-    : [makeRow()]);
-  const [errors, setErrors] = useState([]);
+    : [makeRow()]));
+  const [errors, setErrors] = useState(EMPTY_LIST);
   const [busy, setBusy] = useState(false);
   const [pickerFor, setPickerFor] = useState(null); // 'startDate' | 'endDate' | null
   const [slotOpen, setSlotOpen] = useState(false);
@@ -416,21 +821,34 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const [startPoint, setStartPoint] = useState(() => normalizePoint(initial?.routeSegments?.[0]?.pins?.[0]));
   const startPointRef = useRef(startPoint);
   startPointRef.current = startPoint;
+  const scrollRef = useRef(null);
+  const prevStepRef = useRef(step);
   const mountedRef = useRef(true);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
+  useEffect(() => {
+    if (prevStepRef.current !== step) {
+      prevStepRef.current = step;
+      scrollRef.current?.scrollTo?.({ y: 0, animated: true });
+    }
+  }, [step]);
+
   useEffect(() => {
     if (!form.sanghId && sanghs.length > 0) {
       setForm(f => (f.sanghId ? f : { ...f, sanghId: sanghs[0].id }));
     }
   }, [form.sanghId, sanghs]);
 
-  const pinsFor = i => pinsForRow(route, startPoint, i);
+  const clearErrors = useCallback(() => {
+    setErrors(prev => (prev.length ? EMPTY_LIST : prev));
+  }, []);
 
-  const changePlace = (index, text, point, meta) => {
-    setErrors([]);
+  const changePlace = useCallback((index, text, point, meta) => {
+    clearErrors();
     if (meta?.textOnly) {
       if (index === -1) setForm(f => ({ ...f, startCity: text }));
       else setRoute(rows => rows.map((row, i) => (i === index ? { ...row, to: text } : row)));
@@ -467,11 +885,16 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         return row;
       });
     });
-  };
+  }, [clearErrors]);
+
+  const onStartCityChange = useCallback(
+    (text, point, meta) => changePlace(-1, text, point, meta),
+    [changePlace],
+  );
 
   // Distance is auto-filled from the walking route unless the admin manually
   // overrides it or we are preserving an existing saved distance during Edit.
-  const autofillKm = (rowId, km, meta) => {
+  const autofillKm = useCallback((rowId, km, meta) => {
     const num = Number(km);
     if (!Number.isFinite(num) || num <= 0) return;
     const clamped = Math.max(0.01, Math.min(10000, num));
@@ -492,9 +915,9 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         return next;
       });
     });
-  };
+  }, []);
 
-  const markCalcFailed = rowId => {
+  const markCalcFailed = useCallback(rowId => {
     setRoute(rows => {
       const idx = rows.findIndex(r => r.id === rowId);
       if (idx < 0 || !pinsForRow(rows, startPointRef.current, idx)) return rows;
@@ -506,22 +929,22 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         km: (row.manual || row.preserveKm) ? row.km : '',
       } : row));
     });
-  };
+  }, []);
 
-  const startEditKm = rowId => {
-    setErrors([]);
+  const startEditKm = useCallback(rowId => {
+    clearErrors();
     setRoute(rows => rows.map(row => (row.id === rowId ? { ...row, editingKm: true } : row)));
-  };
+  }, [clearErrors]);
 
-  const editKmValue = (rowId, text) => {
-    setErrors([]);
+  const editKmValue = useCallback((rowId, text) => {
+    clearErrors();
     setRoute(rows => rows.map(row => (row.id === rowId
       ? { ...row, km: text, manual: true, estimated: false, preserveKm: false }
       : row)));
-  };
+  }, [clearErrors]);
 
-  const recalcDay = rowId => {
-    setErrors([]);
+  const recalcDay = useCallback(rowId => {
+    clearErrors();
     setRoute(rows => rows.map(row => {
       if (row.id !== rowId) return row;
       if (row.autoKm && !row.failed && !row.autoEstimated) {
@@ -548,17 +971,17 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         calcVersion: (row.calcVersion || 0) + 1,
       };
     }));
-  };
+  }, [clearErrors]);
 
-  const addDay = () => {
-    if (route.length >= 100) return;
-    setErrors([]);
+  const addDay = useCallback(() => {
+    clearErrors();
     setRoute(rows => (rows.length >= 100 ? rows : [...rows, makeRow()]));
-  };
+  }, [clearErrors]);
 
-  const removeDay = index => {
-    setErrors([]);
+  const removeDay = useCallback(index => {
+    clearErrors();
     setRoute(rows => {
+      if (rows.length <= 1) return rows;
       const next = rows.filter((_, j) => j !== index);
       // Only the single newly bridged segment (j === index) changed its previous stop.
       return next.map((row, j) => (j === index ? {
@@ -575,25 +998,39 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         calcVersion: (row.calcVersion || 0) + 1,
       } : row));
     });
-  };
+  }, [clearErrors]);
+
   const changeStep = useCallback(value => {
-    setErrors([]);
+    Keyboard.dismiss();
+    clearErrors();
     setPickerFor(null);
     setSlotOpen(false);
     setStep(value);
-  }, []);
-  const back = useCallback(() => {
+  }, [clearErrors]);
+
+  // PageHeader's Back button already fires hapticLight; hardware BackHandler
+  // fires hapticLight explicitly so neither path double-vibrates.
+  const backFromHeader = useCallback(() => {
     if (busy) return;
     if (step > 1) changeStep(step - 1);
     else goBack();
   }, [step, busy, goBack, changeStep]);
+
+  const backFromHardware = useCallback(() => {
+    if (busy) return;
+    hapticLight();
+    if (step > 1) changeStep(step - 1);
+    else goBack();
+  }, [step, busy, goBack, changeStep]);
+
   useEffect(() => {
     if (!active) { setPickerFor(null); setSlotOpen(false); return; }
-    const listener = BackHandler.addEventListener('hardwareBackPress', () => { back(); return true; });
+    const listener = BackHandler.addEventListener('hardwareBackPress', () => { backFromHardware(); return true; });
     return () => listener.remove();
-  }, [active, back]);
+  }, [active, backFromHardware]);
 
   const dismissPicker = useCallback(() => setPickerFor(null), []);
+
   const onPickerChange = useCallback((event, selectedDate) => {
     if (selectedDate && pickerFor) {
       const picked = isoOf(selectedDate);
@@ -605,20 +1042,123 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         if (pickerFor === 'endDate' && picked < next.startDate) next.startDate = picked;
         return next;
       });
-      setErrors([]);
+      clearErrors();
     }
     // Android shows a self-dismissing dialog; iOS shows a spinner that
     // stays until Done is tapped.
     if (Platform.OS !== 'ios') setPickerFor(null);
-  }, [pickerFor]);
-  const field = name => ({
-    value: form[name],
-    onChangeText: value => { setForm(f => ({ ...f, [name]: value })); if (errors.length) setErrors([]); },
-  });
-  const parseCount = raw => {
-    const digits = String(raw ?? '').trim();
-    return /^\d+$/.test(digits) ? Number(digits) : null;
-  };
+  }, [pickerFor, clearErrors]);
+
+  const onTitleChange = useCallback(value => {
+    setForm(f => ({ ...f, title: value }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onScheduleChange = useCallback(value => {
+    setForm(f => ({ ...f, schedule: value }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onRouteNoteChange = useCallback(value => {
+    setForm(f => ({ ...f, routeNote: value }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhuNameChange = useCallback(value => {
+    setForm(f => ({
+      ...f,
+      sadhuName: value,
+      sadhuCount: value.trim() && !String(f.sadhuCount ?? '').trim() ? '1' : f.sadhuCount,
+    }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhuQuickPick = useCallback(name => {
+    setForm(f => ({
+      ...f,
+      sadhuName: name,
+      sadhuCount: !String(f.sadhuCount ?? '').trim() ? '1' : f.sadhuCount,
+    }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhuCountChange = useCallback(text => {
+    const digits = String(text || '').replace(/[^0-9]/g, '').slice(0, 3);
+    setForm(f => ({ ...f, sadhuCount: digits }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhuStepCount = useCallback(delta => {
+    setForm(f => {
+      const raw = String(f.sadhuCount ?? '').trim();
+      const cur = /^\d+$/.test(raw) ? Number(raw) : 0;
+      const next = Math.min(500, cur + delta);
+      return { ...f, sadhuCount: next <= 0 ? '' : String(next) };
+    });
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhviNameChange = useCallback(value => {
+    setForm(f => ({
+      ...f,
+      sadhviName: value,
+      sadhviCount: value.trim() && !String(f.sadhviCount ?? '').trim() ? '1' : f.sadhviCount,
+    }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhviQuickPick = useCallback(name => {
+    setForm(f => ({
+      ...f,
+      sadhviName: name,
+      sadhviCount: !String(f.sadhviCount ?? '').trim() ? '1' : f.sadhviCount,
+    }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhviCountChange = useCallback(text => {
+    const digits = String(text || '').replace(/[^0-9]/g, '').slice(0, 3);
+    setForm(f => ({ ...f, sadhviCount: digits }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSadhviStepCount = useCallback(delta => {
+    setForm(f => {
+      const raw = String(f.sadhviCount ?? '').trim();
+      const cur = /^\d+$/.test(raw) ? Number(raw) : 0;
+      const next = Math.min(500, cur + delta);
+      return { ...f, sadhviCount: next <= 0 ? '' : String(next) };
+    });
+    clearErrors();
+  }, [clearErrors]);
+
+  const onSelectSangh = useCallback(id => {
+    setForm(f => (f.sanghId === id ? f : { ...f, sanghId: id }));
+    clearErrors();
+  }, [clearErrors]);
+
+  const openStartDatePicker = useCallback(() => {
+    hapticLight();
+    setSlotOpen(false);
+    setPickerFor('startDate');
+  }, []);
+
+  const openEndDatePicker = useCallback(() => {
+    hapticLight();
+    setSlotOpen(false);
+    setPickerFor('endDate');
+  }, []);
+
+  const handleSlotOpenChange = useCallback(next => {
+    if (next) setPickerFor(null);
+    setSlotOpen(next);
+  }, []);
+
+  const handleSelectSlot = useCallback(key => {
+    setForm(f => ({ ...f, startSlot: key }));
+    clearErrors();
+  }, [clearErrors]);
+
   const parsedSadhuCount = parseCount(form.sadhuCount);
   const sadhuDecDisabled = parsedSadhuCount == null || parsedSadhuCount <= 0;
   const sadhuIncDisabled = parsedSadhuCount != null && parsedSadhuCount >= 500;
@@ -626,36 +1166,10 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const sadhviDecDisabled = parsedSadhviCount == null || parsedSadhviCount <= 0;
   const sadhviIncDisabled = parsedSadhviCount != null && parsedSadhviCount >= 500;
 
-  const onSaintNameChange = (nameKey, countKey) => value => {
-    setForm(f => ({
-      ...f,
-      [nameKey]: value,
-      [countKey]: value.trim() && !String(f[countKey] ?? '').trim() ? '1' : f[countKey],
-    }));
-    if (errors.length) setErrors([]);
-  };
-  const onSaintQuickPick = (nameKey, countKey) => name => {
-    setForm(f => ({
-      ...f,
-      [nameKey]: name,
-      [countKey]: !String(f[countKey] ?? '').trim() ? '1' : f[countKey],
-    }));
-    if (errors.length) setErrors([]);
-  };
-  const onSaintCountChange = countKey => text => {
-    const digits = String(text || '').replace(/[^0-9]/g, '').slice(0, 3);
-    setForm(f => ({ ...f, [countKey]: digits }));
-    if (errors.length) setErrors([]);
-  };
-  const stepSaintCount = (countKey, delta) => {
-    setForm(f => {
-      const raw = String(f[countKey] ?? '').trim();
-      const cur = /^\d+$/.test(raw) ? Number(raw) : 0;
-      const next = Math.min(500, cur + delta);
-      return { ...f, [countKey]: next <= 0 ? '' : String(next) };
-    });
-    if (errors.length) setErrors([]);
-  };
+  const sangh = useMemo(
+    () => (form.sanghId ? (mapGet(indexes?.sanghsById, form.sanghId) ?? sanghById?.(form.sanghId) ?? null) : null),
+    [indexes, sanghById, form.sanghId],
+  );
 
   function validate(through = 4) {
     const errs = [];
@@ -688,7 +1202,8 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
         errs.push(t('val_sadhvi_count'));
       }
     }
-    if (!sanghs.some(sg => sg.id === form.sanghId)) errs.push(t('val_sangh'));
+    const sanghValid = Boolean(sangh && (!sangh.status || sangh.status === 'approved'));
+    if (!sanghValid) errs.push(t('val_sangh'));
     if (through === 1) return errs;
     const datesOk = validDate(form.startDate) && validDate(form.endDate);
     if (!datesOk) errs.push(t('val_dates'));
@@ -700,19 +1215,20 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     if (through === 2) return errs;
     if (!form.startCity.trim() || form.startCity.length > 100) errs.push(t('val_start_city'));
     let distancePending = false;
-    route.forEach((r, i) => {
+    for (let i = 0; i < route.length; i++) {
+      const r = route[i];
       const dest = String(r.to || '');
       if (!dest.trim() || dest.length > 100) errs.push(t('val_destination_day', { n: i + 1 }));
       const rawKm = String(r.km ?? '').trim();
       const numKm = rawKm ? Number(rawKm) : NaN;
       const kmValid = Number.isFinite(numKm) && numKm >= 0.01 && numKm <= 10000;
-      const pins = pinsFor(i);
+      const pins = pinsForRow(route, startPoint, i);
       if (pins && !rawKm && !r.failed && !r.editingKm && !r.manual) {
         distancePending = true;
       } else if (!kmValid) {
         errs.push(t('val_km_day', { n: i + 1 }));
       }
-    });
+    }
     if (distancePending) errs.push(t('val_distance_pending'));
     const maxDays = datesOk && form.endDate >= form.startDate
       ? Math.min(100, Math.round((Date.parse(form.endDate) - Date.parse(form.startDate)) / 86400000) + 1)
@@ -724,8 +1240,12 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   async function publish() {
     if (busy) return;
     const errs = validate();
-    if (errs.length) { setErrors(errs); return; }
-    setErrors([]);
+    if (errs.length) {
+      hapticError();
+      setErrors(errs);
+      return;
+    }
+    clearErrors();
     setBusy(true);
     const rawSadhuCount = String(form.sadhuCount ?? '').trim();
     const rawSadhviCount = String(form.sadhviCount ?? '').trim();
@@ -740,309 +1260,318 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       routeSegments: route.map(({ to, km }, i) => ({
         to: String(to || '').trim(),
         km: Number(Number(String(km).trim()).toFixed(2)),
-        pins: pinsFor(i),
+        pins: pinsForRow(route, startPoint, i),
       })),
     };
     const result = initial ? await editVihar({ ...data, viharId: initial.id }) : await createVihar(data);
     if (!mountedRef.current) return;
     setBusy(false);
-    if (result.ok) onPublished(result.id);
-    else setErrors([result.error || t('val_publish_failed')]);
+    if (result.ok) {
+      hapticSuccess();
+      onPublished(result.id);
+    } else {
+      hapticError();
+      setErrors([result.error || t('val_publish_failed')]);
+    }
   }
 
-  const sangh = sanghs.find(sg => sg.id === form.sanghId);
-  const totalKm = Number(route.reduce((sum, r) => {
+  const totalKm = useMemo(() => Number(route.reduce((sum, r) => {
     const n = Number(r.km);
     return sum + (Number.isFinite(n) && n > 0 ? n : 0);
-  }, 0).toFixed(2));
+  }, 0).toFixed(2)), [route]);
+
   const startLabel = String(form.startCity || '').trim();
-  const destination = [...route].reverse().find(r => String(r.to || '').trim())?.to.trim() || startLabel;
-  const routeSummary = tp('route_summary', route.length, { start: startLabel || '—', dest: destination || '—', km: totalKm });
-  const reviewSadhuName = form.sadhuName.trim();
-  const reviewSadhuCount = parsedSadhuCount != null && parsedSadhuCount >= 1 && parsedSadhuCount <= 500 ? parsedSadhuCount : 0;
-  const reviewSadhuSummary = [
-    reviewSadhuName,
-    reviewSadhuCount ? tp('sadhu_count_value', reviewSadhuCount) : '',
-  ].filter(Boolean).join(' · ');
-  const reviewSadhviName = form.sadhviName.trim();
-  const reviewSadhviCount = parsedSadhviCount != null && parsedSadhviCount >= 1 && parsedSadhviCount <= 500 ? parsedSadhviCount : 0;
-  const reviewSadhviSummary = [
-    reviewSadhviName,
-    reviewSadhviCount ? tp('sadhvi_count_value', reviewSadhviCount) : '',
-  ].filter(Boolean).join(' · ');
-  const reviewSlot = START_SLOT_MAP[form.startSlot] || null;
-  const reviewAssembly = [
-    reviewSlot ? t(reviewSlot.labelKey) : '',
-    form.schedule.trim(),
-  ].filter(Boolean).join(' · ');
+  const isMultiDay = route.length > 1;
+
+  const review = useMemo(() => {
+    if (step !== 4) return null;
+    let destination = startLabel;
+    for (let i = route.length - 1; i >= 0; i--) {
+      const to = String(route[i].to || '').trim();
+      if (to) {
+        destination = to;
+        break;
+      }
+    }
+    const routeSummary = tp('route_summary', route.length, {
+      start: startLabel || '—',
+      dest: destination || '—',
+      km: totalKm,
+    });
+    const reviewSadhuName = form.sadhuName.trim();
+    const reviewSadhuCount = parsedSadhuCount != null && parsedSadhuCount >= 1 && parsedSadhuCount <= 500 ? parsedSadhuCount : 0;
+    const sadhuSummary = [
+      reviewSadhuName,
+      reviewSadhuCount ? tp('sadhu_count_value', reviewSadhuCount) : '',
+    ].filter(Boolean).join(' · ');
+    const reviewSadhviName = form.sadhviName.trim();
+    const reviewSadhviCount = parsedSadhviCount != null && parsedSadhviCount >= 1 && parsedSadhviCount <= 500 ? parsedSadhviCount : 0;
+    const sadhviSummary = [
+      reviewSadhviName,
+      reviewSadhviCount ? tp('sadhvi_count_value', reviewSadhviCount) : '',
+    ].filter(Boolean).join(' · ');
+    const reviewSlot = START_SLOT_MAP[form.startSlot] || null;
+    const assembly = [
+      reviewSlot ? t(reviewSlot.labelKey) : '',
+      form.schedule.trim(),
+    ].filter(Boolean).join(' · ');
+    const dates = validDate(form.startDate) && validDate(form.endDate)
+      ? `${formatDate(form.startDate, language)} – ${formatDate(form.endDate, language)}`
+      : t('add_valid_dates');
+    return {
+      viharSummary: form.title.trim() ? `${form.title.trim()} · ${routeSummary}` : t('not_named_yet'),
+      sadhuSummary,
+      sadhviSummary,
+      assembly: assembly || t('not_added_yet'),
+      dates,
+    };
+  }, [
+    step, route, startLabel, totalKm, form.title, form.sadhuName, form.sadhviName,
+    form.startSlot, form.schedule, form.startDate, form.endDate,
+    parsedSadhuCount, parsedSadhviCount, t, tp, language,
+  ]);
+
+  const progressValue = useMemo(() => ({ min: 0, now: step, max: 4 }), [step]);
+  const pickerDateVal = useMemo(
+    () => (pickerFor ? dateValue(form[pickerFor]) : undefined),
+    [pickerFor, form.startDate, form.endDate],
+  );
+  const pickerMinDate = useMemo(
+    () => (pickerFor === 'endDate' ? dateValue(form.startDate) : undefined),
+    [pickerFor, form.startDate],
+  );
+
+  const pageContentStyle = useMemo(() => ([
+    s.pageContent,
+    { paddingHorizontal: narrow ? 14 : wide ? 28 : 18, gap: wide ? 22 : 18 },
+  ]), [narrow, wide]);
 
   return (
-    <Page key={step} title={t(initial ? 'edit_vihar' : 'add_vihar_title')} goBack={back}>
-      <View accessibilityRole="progressbar" accessibilityValue={{ min: 0, now: step, max: 4 }} style={{ flexDirection: 'row', gap: 6 }}>
-        {[1,2,3,4].map(n => <View key={n} style={{ flex: 1, height: 4, backgroundColor: n <= step ? COLORS.primaryDeep : COLORS.border }} />)}
+    <Page scroll={false} padded={false} title={t(initial ? 'edit_vihar' : 'add_vihar_title')} goBack={backFromHeader}>
+      <ScrollView
+        ref={scrollRef}
+        style={s.flex1}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+        contentContainerStyle={pageContentStyle}
+      >
+      <View accessibilityRole="progressbar" accessibilityValue={progressValue} style={s.progressBar}>
+        {STEPS.map(n => (
+          <View key={n} style={[s.progressSeg, n <= step ? s.progressSegActive : s.progressSegIdle]} />
+        ))}
       </View>
-      {step === 1 && (<Section step="1" title={t('step_vihar_details')}>
-        <Field label={t('vihar_name_label')} maxLength={150} {...field('title')} />
-        <SaintSectionCard
-          icon="person-outline"
-          title={t('sadhu_section_title')}
-          nameLabel={t('sadhu_name_label')}
-          namePlaceholder={t('sadhu_name_placeholder')}
-          nameValue={form.sadhuName}
-          onNameChange={onSaintNameChange('sadhuName', 'sadhuCount')}
-          saints={approvedSadhuSaints}
-          quickPickHint={t('sadhu_quick_pick_hint')}
-          onQuickPick={onSaintQuickPick('sadhuName', 'sadhuCount')}
-          countLabel={t('sadhu_count_label')}
-          countValue={form.sadhuCount}
-          onCountChange={onSaintCountChange('sadhuCount')}
-          onStepCount={delta => stepSaintCount('sadhuCount', delta)}
-          decreaseLabel={t('decrease_sadhu_count')}
-          increaseLabel={t('increase_sadhu_count')}
-          decDisabled={sadhuDecDisabled}
-          incDisabled={sadhuIncDisabled}
-        />
-        <SaintSectionCard
-          icon="flower-outline"
-          title={t('sadhvi_section_title')}
-          nameLabel={t('sadhvi_name_label')}
-          namePlaceholder={t('sadhvi_name_placeholder')}
-          nameValue={form.sadhviName}
-          onNameChange={onSaintNameChange('sadhviName', 'sadhviCount')}
-          saints={approvedSadhviSaints}
-          quickPickHint={t('sadhvi_quick_pick_hint')}
-          onQuickPick={onSaintQuickPick('sadhviName', 'sadhviCount')}
-          countLabel={t('sadhvi_count_label')}
-          countValue={form.sadhviCount}
-          onCountChange={onSaintCountChange('sadhviCount')}
-          onStepCount={delta => stepSaintCount('sadhviCount', delta)}
-          decreaseLabel={t('decrease_sadhvi_count')}
-          increaseLabel={t('increase_sadhvi_count')}
-          decDisabled={sadhviDecDisabled}
-          incDisabled={sadhviIncDisabled}
-        />
-        <Text style={s.title}>{t('organising_sangh_word')}</Text>
-        {sanghs.map(sg => {
-          const selected = sg.id === form.sanghId;
-          return (
-            <Pressable key={sg.id} accessibilityRole="radio" accessibilityState={{ checked: selected }}
-              accessibilityLabel={sg.name}
-              style={({ pressed }) => [s.radio, pressed && s.pressed]} onPress={() => { setForm(f => ({ ...f, sanghId: sg.id })); if (errors.length) setErrors([]); }}>
-              <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={26} color={COLORS.primaryDeep} />
-              <Text style={[s.body, { flex: 1 }]}>{sg.name}</Text>
-            </Pressable>
-          );
-        })}
-      </Section>)}
 
-      {step === 2 && (<Section step="2" title={t('step_dates_assembly')}>
-        <DateField label={t('start_date_word')} value={form.startDate} onPress={() => { setSlotOpen(false); setPickerFor('startDate'); }} />
-        <DateField label={t('end_date_word')} value={form.endDate} onPress={() => { setSlotOpen(false); setPickerFor('endDate'); }} />
-        {!!pickerFor && (
-          <View style={s.pickerBox}>
-            <Text style={s.pickerTitle}>{pickerFor === 'startDate' ? t('start_date_word') : t('end_date_word')}</Text>
-            <DateTimePicker
-              value={dateValue(form[pickerFor])}
-              mode="date"
-              display={Platform.OS === 'ios' ? 'spinner' : 'default'}
-              minimumDate={pickerFor === 'endDate' ? dateValue(form.startDate) : undefined}
-              onValueChange={onPickerChange}
-              onDismiss={dismissPicker}
+      {step === 1 && (
+        <Section step="1" title={t('step_vihar_details')}>
+          <Field label={t('vihar_name_label')} maxLength={150} value={form.title} onChangeText={onTitleChange} />
+          <SaintSectionCard
+            icon="person-outline"
+            title={t('sadhu_section_title')}
+            nameLabel={t('sadhu_name_label')}
+            namePlaceholder={t('sadhu_name_placeholder')}
+            nameValue={form.sadhuName}
+            onNameChange={onSadhuNameChange}
+            saints={approvedSadhuSaints}
+            quickPickHint={t('sadhu_quick_pick_hint')}
+            onQuickPick={onSadhuQuickPick}
+            countLabel={t('sadhu_count_label')}
+            countValue={form.sadhuCount}
+            onCountChange={onSadhuCountChange}
+            onStepCount={onSadhuStepCount}
+            decreaseLabel={t('decrease_sadhu_count')}
+            increaseLabel={t('increase_sadhu_count')}
+            decDisabled={sadhuDecDisabled}
+            incDisabled={sadhuIncDisabled}
+          />
+          <SaintSectionCard
+            icon="flower-outline"
+            title={t('sadhvi_section_title')}
+            nameLabel={t('sadhvi_name_label')}
+            namePlaceholder={t('sadhvi_name_placeholder')}
+            nameValue={form.sadhviName}
+            onNameChange={onSadhviNameChange}
+            saints={approvedSadhviSaints}
+            quickPickHint={t('sadhvi_quick_pick_hint')}
+            onQuickPick={onSadhviQuickPick}
+            countLabel={t('sadhvi_count_label')}
+            countValue={form.sadhviCount}
+            onCountChange={onSadhviCountChange}
+            onStepCount={onSadhviStepCount}
+            decreaseLabel={t('decrease_sadhvi_count')}
+            increaseLabel={t('increase_sadhvi_count')}
+            decDisabled={sadhviDecDisabled}
+            incDisabled={sadhviIncDisabled}
+          />
+          <Text style={s.title}>{t('organising_sangh_word')}</Text>
+          {sanghs.map(sg => (
+            <SanghRadioRow
+              key={sg.id}
+              id={sg.id}
+              name={sg.name}
+              selected={sg.id === form.sanghId}
+              onSelect={onSelectSangh}
             />
-            {Platform.OS === 'ios' && (
-              <PrimaryButton title={t('done_btn')} onPress={() => setPickerFor(null)} />
-            )}
-          </View>
-        )}
-        <StartSlotDropdown
-          value={form.startSlot}
-          open={slotOpen}
-          setOpen={next => { if (next) setPickerFor(null); setSlotOpen(next); }}
-          onSelect={key => { setForm(f => ({ ...f, startSlot: key })); if (errors.length) setErrors([]); }}
-        />
-        <Field label={t('meeting_optional_label')} placeholder={t('meeting_optional_placeholder')} multiline maxLength={1500} {...field('schedule')} />
-      </Section>)}
+          ))}
+        </Section>
+      )}
 
-      {step === 3 && (<Section step="3" title={t('step_route_by_day')}>
-        <Text style={s.meta}>{t('place_hint')} · {t('map_privacy')}</Text>
-        <PlaceField
-          label={t('starting_city_word')}
-          value={form.startCity}
-          point={startPoint}
-          onChange={(text, point, meta) => changePlace(-1, text, point, meta)}
-        />
-        {route.map((r, i) => {
-          const pins = pinsFor(i);
-          const fromText = i === 0 ? startLabel : String(route[i - 1].to || '').trim();
-          const toText = String(r.to || '').trim();
-          const fromLabel = fromText || t(i === 0 ? 'starting_city_word' : 'previous_stop_word');
-          const toLabel = toText || t('destination_word');
-          const hasKm = Number(r.km) > 0;
-          const showManualInput = !pins || r.failed || r.editingKm || r.manual;
-          return (
-            <View key={r.id} style={s.dayBlock}>
-              <Text style={s.title}>
-                {t('day_heading', { n: i + 1, from: fromLabel, to: toLabel })}
-              </Text>
-              <PlaceField
-                label={t('destination_label')}
-                value={r.to}
-                point={r.point}
-                biasPoint={i === 0 ? startPoint : route[i - 1].point}
-                onChange={(text, point, meta) => changePlace(i, text, point, meta)}
+      {step === 2 && (
+        <Section step="2" title={t('step_dates_assembly')}>
+          <DateField label={t('start_date_word')} value={form.startDate} onPress={openStartDatePicker} />
+          <DateField label={t('end_date_word')} value={form.endDate} onPress={openEndDatePicker} />
+          {!!pickerFor && (
+            <View style={s.pickerBox}>
+              <Text style={s.pickerTitle}>{pickerFor === 'startDate' ? t('start_date_word') : t('end_date_word')}</Text>
+              <DateTimePicker
+                value={pickerDateVal}
+                mode="date"
+                display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                minimumDate={pickerMinDate}
+                onValueChange={onPickerChange}
+                onDismiss={dismissPicker}
               />
-              <RoutePreview
-                key={r.calcVersion || 0}
-                pins={pins}
-                from={fromText}
-                to={toText}
-                dayNumber={i + 1}
-                showDirections={false}
-                showDistanceCaption={false}
-                onDistance={(km, meta) => autofillKm(r.id, km, meta)}
-                onFail={() => markCalcFailed(r.id)}
-              />
-              {!showManualInput ? (
-                <View style={s.kmBox}>
-                  <View style={s.kmHeader}>
-                    <Ionicons accessible={false} name="footsteps-outline" size={24} color={COLORS.primaryDeep} />
-                    {hasKm ? (
-                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                        <Text style={s.kmValue}>{r.km} km</Text>
-                        <Text style={s.kmNote}>
-                          {r.estimated ? t('distance_estimated_note') : t('distance_auto_note')}
-                        </Text>
-                      </View>
-                    ) : (
-                      <Text style={s.kmText}>{t('distance_waiting')}</Text>
-                    )}
-                  </View>
-                  <View style={s.kmActions}>
-                    <Pressable accessibilityRole="button" accessibilityLabel={t('edit_distance')}
-                      onPress={() => startEditKm(r.id)}
-                      style={({ pressed }) => [s.kmActionBtn, pressed && s.pressed]}>
-                      <Ionicons accessible={false} name="create-outline" size={18} color={COLORS.primaryDeep} />
-                      <Text style={s.kmActionText}>{t('edit_distance')}</Text>
-                    </Pressable>
-                    {hasKm && (r.preserveKm || r.estimated) && (
-                      <Pressable accessibilityRole="button" accessibilityLabel={t('recalc_distance')}
-                        onPress={() => recalcDay(r.id)}
-                        style={({ pressed }) => [s.kmActionBtn, pressed && s.pressed]}>
-                        <Ionicons accessible={false} name="refresh-outline" size={18} color={COLORS.primaryDeep} />
-                        <Text style={s.kmActionText}>{t('recalc_distance')}</Text>
-                      </Pressable>
-                    )}
-                  </View>
-                </View>
-              ) : (
-                <>
-                  {(!pins || r.failed) && (
-                    <Text style={s.kmHint}>{r.failed ? t('distance_manual_hint') : t('distance_map_needed')}</Text>
-                  )}
-                  <Field
-                    label={t('distance_km_label')}
-                    keyboardType="decimal-pad"
-                    value={r.km}
-                    onChangeText={text => editKmValue(r.id, text)}
-                  />
-                  {!!pins && (
-                    <View style={s.kmActions}>
-                      <Pressable accessibilityRole="button" accessibilityLabel={t('recalc_distance')}
-                        onPress={() => recalcDay(r.id)}
-                        style={({ pressed }) => [s.kmActionBtn, pressed && s.pressed]}>
-                        <Ionicons accessible={false} name="refresh-outline" size={18} color={COLORS.primaryDeep} />
-                        <Text style={s.kmActionText}>{t('recalc_distance')}</Text>
-                      </Pressable>
-                    </View>
-                  )}
-                </>
-              )}
-              {(pins || (fromText && toText)) && (
-                <GoogleMapsButton
-                  pins={pins}
-                  from={fromText}
-                  to={toText}
-                  dayNumber={i + 1}
-                  label={t('verify_in_google_maps')}
-                  compact
-                />
-              )}
-              {route.length > 1 && (
-                <SecondaryButton title={t('remove_day_btn', { n: i + 1 })} danger small
-                  onPress={() => removeDay(i)} />
+              {Platform.OS === 'ios' && (
+                <PrimaryButton title={t('done_btn')} onPress={dismissPicker} />
               )}
             </View>
-          );
-        })}
-        {route.length < 100 && (
-          <SecondaryButton title={t('add_day_btn')} icon="add-outline" onPress={addDay} />
-        )}
-        {totalKm > 0 && <Text style={s.totalRow}>{t('distance_total', { km: totalKm })}</Text>}
-        <Field label={t('route_notes_label')} multiline maxLength={1500} {...field('routeNote')} />
-      </Section>)}
-
-      {step === 4 && (<Section step="4" title={t(initial ? 'save_changes' : 'step_review_publish')}>
-        <ReviewRow icon="footsteps-outline" label={t('review_vihar_word')}
-          value={form.title.trim() ? `${form.title.trim()} · ${routeSummary}` : t('not_named_yet')} />
-        {!!reviewSadhuSummary && (
-          <ReviewRow icon="person-outline" label={t('sadhu_section_title')} value={reviewSadhuSummary} />
-        )}
-        {!!reviewSadhviSummary && (
-          <ReviewRow icon="flower-outline" label={t('sadhvi_section_title')} value={reviewSadhviSummary} />
-        )}
-        <ReviewRow icon="people-outline" label={t('organising_sangh_word')} value={sangh?.name || t('not_chosen_yet')} />
-        <ReviewRow icon="calendar-outline" label={t('dates_word')}
-          value={validDate(form.startDate) && validDate(form.endDate)
-            ? `${formatDate(form.startDate, language)} – ${formatDate(form.endDate, language)}`
-            : t('add_valid_dates')} />
-        <ReviewRow icon="time-outline" label={t('assembly_schedule_title')}
-          value={reviewAssembly || t('not_added_yet')} />
-        {!initial && (
-          <ReviewRow icon="person-add-outline" label={t('participants_word')}
-            value={t('participants_review_body')} />
-        )}
-      </Section>)}
-        {!!errors.length && (
-          <View style={s.errorBox}>
-            {errors.map((e, i) => (
-              <Text key={i} accessibilityRole={i === 0 ? 'alert' : undefined} style={s.error}>• {e}</Text>
-            ))}
-          </View>
-        )}
-      {step < 4 ? (
-        <PrimaryButton title={t('continue_step')} onPress={() => {
-          const issues = validate(step);
-          if (issues.length) setErrors(issues);
-          else changeStep(step + 1);
-        }} />
-      ) : (
-        <PrimaryButton title={busy ? t('please_wait') : t(initial ? 'save_changes' : 'publish_vihar_btn')} disabled={busy} onPress={publish} />
+          )}
+          <StartSlotDropdown
+            value={form.startSlot}
+            open={slotOpen}
+            setOpen={handleSlotOpenChange}
+            onSelect={handleSelectSlot}
+          />
+          <Field
+            label={t('meeting_optional_label')}
+            placeholder={t('meeting_optional_placeholder')}
+            multiline
+            maxLength={1500}
+            value={form.schedule}
+            onChangeText={onScheduleChange}
+          />
+        </Section>
       )}
+
+      {step === 3 && (
+        <Section step="3" title={t('step_route_by_day')}>
+          <Text style={s.meta}>{t('place_hint')} · {t('map_privacy')}</Text>
+          <PlaceField
+            label={t('starting_city_word')}
+            value={form.startCity}
+            point={startPoint}
+            onChange={onStartCityChange}
+          />
+          {route.map((r, i) => {
+            const originPt = originFor(route, startPoint, i);
+            const fromText = i === 0 ? startLabel : String(route[i - 1].to || '').trim();
+            const biasPt = i === 0 ? startPoint : route[i - 1].point;
+            return (
+              <RouteDayCard
+                key={r.id}
+                row={r}
+                index={i}
+                fromText={fromText}
+                originPoint={originPt}
+                biasPoint={biasPt}
+                isMultiDay={isMultiDay}
+                onChangePlace={changePlace}
+                onAutofillKm={autofillKm}
+                onCalcFail={markCalcFailed}
+                onStartEditKm={startEditKm}
+                onEditKm={editKmValue}
+                onRecalcDay={recalcDay}
+                onRemoveDay={removeDay}
+              />
+            );
+          })}
+          {route.length < 100 && (
+            <SecondaryButton title={t('add_day_btn')} icon="add-outline" onPress={addDay} />
+          )}
+          {totalKm > 0 && <Text style={s.totalRow}>{t('distance_total', { km: totalKm })}</Text>}
+          <Field
+            label={t('route_notes_label')}
+            multiline
+            maxLength={1500}
+            value={form.routeNote}
+            onChangeText={onRouteNoteChange}
+          />
+        </Section>
+      )}
+
+      {step === 4 && review && (
+        <Section step="4" title={t(initial ? 'save_changes' : 'step_review_publish')}>
+          <ReviewRow icon="footsteps-outline" label={t('review_vihar_word')} value={review.viharSummary} />
+          {!!review.sadhuSummary && (
+            <ReviewRow icon="person-outline" label={t('sadhu_section_title')} value={review.sadhuSummary} />
+          )}
+          {!!review.sadhviSummary && (
+            <ReviewRow icon="flower-outline" label={t('sadhvi_section_title')} value={review.sadhviSummary} />
+          )}
+          <ReviewRow icon="people-outline" label={t('organising_sangh_word')} value={sangh?.name || t('not_chosen_yet')} />
+          <ReviewRow icon="calendar-outline" label={t('dates_word')} value={review.dates} />
+          <ReviewRow icon="time-outline" label={t('assembly_schedule_title')} value={review.assembly} />
+          {!initial && (
+            <ReviewRow icon="person-add-outline" label={t('participants_word')} value={t('participants_review_body')} />
+          )}
+        </Section>
+      )}
+
+      {!!errors.length && (
+        <NoticeBanner tone="error" style={s.errorBox}>
+          {errors.map((e, i) => (
+            <Text key={i} accessibilityRole={i === 0 ? 'alert' : undefined} style={s.error}>• {e}</Text>
+          ))}
+        </NoticeBanner>
+      )}
+
+      {step < 4 ? (
+        <PrimaryButton
+          title={t('continue_step')}
+          haptic="none"
+          onPress={() => {
+            const issues = validate(step);
+            if (issues.length) {
+              hapticError();
+              setErrors(issues);
+            } else {
+              hapticLight();
+              changeStep(step + 1);
+            }
+          }}
+        />
+      ) : (
+        <PrimaryButton
+          title={busy ? t('please_wait') : t(initial ? 'save_changes' : 'publish_vihar_btn')}
+          disabled={busy}
+          loading={busy}
+          haptic="none"
+          onPress={publish}
+        />
+      )}
+      </ScrollView>
     </Page>
   );
 }
 
 const s = StyleSheet.create({
+  flex1: { flex: 1 },
+  flexCol0: { flex: 1, minWidth: 0 },
+  flexCol2: { flex: 1, minWidth: 0, gap: 2 },
+  flexCol4: { flex: 1, minWidth: 0, gap: 4 },
+  pageContent: { width: '100%', paddingVertical: 18, paddingBottom: 36 },
+  listHeader: { gap: 18, marginBottom: 18 },
+  listSeparator: { height: 18 },
+  progressBar: { flexDirection: 'row', gap: 6 },
+  progressSeg: { flex: 1, height: 4, borderRadius: 2 },
+  progressSegActive: { backgroundColor: COLORS.primaryDeep },
+  progressSegIdle: { backgroundColor: COLORS.border },
   card: { padding: 18, borderRadius: 12, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, gap: 10 },
-  introCard: { padding: 18, borderRadius: 12, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, gap: 12 },
-  introTitle: { fontFamily: FONTS.display, fontSize: 24, lineHeight: 30, color: COLORS.ink },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   heading: { fontFamily: FONTS.display, fontSize: 23, lineHeight: 29, color: COLORS.ink },
   title: { fontFamily: FONTS.bold, fontSize: 20, lineHeight: 26, color: COLORS.ink, flexShrink: 1 },
   body: { fontFamily: FONTS.regular, fontSize: 18, lineHeight: 26, color: COLORS.muted },
   meta: { fontFamily: FONTS.regular, fontSize: 16, lineHeight: 22, color: COLORS.muted },
   statsRow: { flexDirection: 'row', gap: 8 },
-  switch: { flexDirection: 'row', gap: 8 },
-  option: { flex: 1, justifyContent: 'center', minHeight: 56, borderRadius: 8, padding: 10, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },
-  selected: { backgroundColor: COLORS.primaryDeep, borderColor: COLORS.primaryDeep },
-  choice: { fontFamily: FONTS.bold, textAlign: 'center', fontSize: 18, lineHeight: 24, color: COLORS.ink },
-  on: { color: '#FFFFFF' },
-  viharTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  viharTitle: { flex: 1, minWidth: 0, fontFamily: FONTS.display, fontSize: 22, lineHeight: 28, color: COLORS.ink },
-  chip: { borderRadius: 999, paddingVertical: 5, paddingHorizontal: 12 },
-  chipText: { fontFamily: FONTS.bold, fontSize: 14, lineHeight: 18 },
-  youRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  youText: { flex: 1, minWidth: 0, fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: COLORS.green },
   memberHead: { flexDirection: 'row', alignItems: 'center', gap: 14 },
   badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 4 },
@@ -1097,5 +1626,4 @@ const s = StyleSheet.create({
   reviewValue: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 23, color: COLORS.ink },
   errorBox: { backgroundColor: COLORS.redBg, borderWidth: 1, borderColor: COLORS.red, borderRadius: 8, padding: 12, gap: 4 },
   error: { fontFamily: FONTS.bold, color: COLORS.red, fontSize: 16, lineHeight: 22 },
-  pressed: { opacity: 0.7 },
 });

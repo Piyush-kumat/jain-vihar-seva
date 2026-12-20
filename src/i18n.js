@@ -1178,20 +1178,21 @@ Object.assign(mr, {
 });
 
 export const STRINGS = { en, hi, mr };
+const LOCALES = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' };
+const PLACEHOLDER_RE = /\{(\w+)\}/g;
 
 export function isLanguage(code) {
-  return LANGUAGES.some(l => l.code === code);
+  return typeof code === 'string' && Object.hasOwn(STRINGS, code);
 }
 
 export function localeFor(code) {
-  return (LANGUAGES.find(l => l.code === code) || LANGUAGES[0]).locale;
+  return isLanguage(code) ? LOCALES[code] : LANGUAGES[0].locale;
 }
 
 function fill(template, params) {
-  return Object.entries(params || {}).reduce(
-    (text, [key, value]) => text.split('{' + key + '}').join(String(value ?? '')),
-    template,
-  );
+  if (!params) return template;
+  return template.replace(PLACEHOLDER_RE, (match, key) =>
+    (Object.hasOwn(params, key) ? String(params[key] ?? '') : match));
 }
 
 export function translate(code, key, params) {
@@ -1203,7 +1204,7 @@ export function translate(code, key, params) {
 // Plural-aware helper: keys are named `<base>_one` / `<base>_many`.
 export function translatePlural(code, baseKey, count, params) {
   const key = count === 1 ? baseKey + '_one' : baseKey + '_many';
-  return translate(code, key, { count, ...params });
+  return translate(code, key, params ? { count, ...params } : { count });
 }
 
 // The pilot server returns English error sentences; map the known ones to

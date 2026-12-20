@@ -116,3 +116,11 @@ export function DownloadIcon({ className = 'size-4' }: IconProps) {
     </svg>
   );
 }
+
+export function CheckIcon({ className = 'size-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <path d="m5 12.5 4.2 4.2L19 7" />
+    </svg>
+  );
+}

@@ -1,166 +1,376 @@
 import { rankSevaks } from '../data/rankings.mjs';
 import Text from '../components/AppText';
-import React, { useMemo, useState } from 'react';
-import { View, TouchableOpacity, StyleSheet } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import React, { useCallback, useMemo, useState } from 'react';
+import { View, StyleSheet } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { FlashList } from '@shopify/flash-list';
 import { COLORS, FONTS, ROLES, canAdmin, formatDate, formatMonth, todayISO } from '../theme';
-import { useApp } from '../store/AppContext';
-import { Avatar } from '../components/ui';
-import { Page } from '../components/Accessible';
+import { useAppData, useAuth, useI18n } from '../store/AppContext';
+import { Avatar, ChoiceBar } from '../components/ui';
+import { ListPage } from '../components/Accessible';
 
 const PRIMARY_DEEP = COLORS.primaryDeep;
+const RANKED_ROLES = [ROLES.SEVAK, ROLES.SANGH_COORDINATOR, ROLES.CITY_COORDINATOR];
+
+const keyByEntryUserId = (e) => e.user.id;
+const keyById = (item) => item.id;
+const typeOfItem = (item) => item.type;
+
+const ListSeparator = React.memo(function ListSeparator() {
+  return <View style={styles.listGap} />;
+});
+
+const LeaderboardRow = React.memo(function LeaderboardRow({ entry, isYou, t, tp }) {
+  const isTop3 = entry.attendanceCount > 0 && entry.rank <= 3;
+  const a11yLabel = tp('rank_a11y', entry.attendanceCount, {
+    rank: entry.rank,
+    name: entry.user.name,
+    you: isYou ? t('you_a11y_suffix') : '',
+  });
+
+  return (
+    <View
+      style={[styles.card, styles.rowCard, isYou && styles.youCard]}
+      accessible
+      accessibilityLabel={a11yLabel}
+    >
+      <View style={[styles.rankBadge, isTop3 && styles.rankBadgeTop]}>
+        <Text style={[styles.rankText, !isTop3 && styles.rankTextOther]}>
+          {entry.rank}
+        </Text>
+      </View>
+      <View style={styles.rowText}>
+        <Text style={styles.rowTitle}>
+          {entry.user.name}
+          {isYou ? ` ${t('you_paren')}` : ''}
+        </Text>
+        <Text style={styles.meta}>{entry.user.city}</Text>
+        <View style={styles.verifiedRow}>
+          <Ionicons accessible={false} name="checkmark-circle" size={20} color={COLORS.green} />
+          <Text style={styles.verifiedText}>{tp('verified_days', entry.attendanceCount)}</Text>
+        </View>
+      </View>
+    </View>
+  );
+});
 
 // Screen 5 + Module 10 - Sevak Recognition / Top 3
 export function Top3Screen({ goBack }) {
-  const { state, currentUser, t, tp } = useApp();
+  const { state } = useAppData();
+  const { currentUser } = useAuth();
+  const { t, tp, language } = useI18n();
   const [period, setPeriod] = useState('monthly');
   const today = todayISO();
-  const leaderboard = useMemo(() => rankSevaks(state,
-    [ROLES.SEVAK, ROLES.SANGH_COORDINATOR, ROLES.CITY_COORDINATOR], period, today),
-    [state, period, today]);
+
+  const users = state?.users;
+  const rankings = state?.rankings;
+  const attendance = state?.attendance;
+
+  const leaderboard = useMemo(
+    () => rankSevaks(
+      { users: users || [], rankings, attendance: attendance || [] },
+      RANKED_ROLES,
+      period,
+      today
+    ),
+    [users, rankings, attendance, period, today]
+  );
+
+  const periodOptions = useMemo(
+    () => [
+      { code: 'monthly', label: t('this_month') },
+      { code: 'annual', label: t('this_year') },
+    ],
+    [t]
+  );
+
+  const currentUserId = currentUser?.id;
+  const extraData = useMemo(
+    () => ({ currentUserId, language }),
+    [currentUserId, language]
+  );
+
+  const renderItem = useCallback(({ item }) => (
+    <LeaderboardRow
+      entry={item}
+      isYou={item.user.id === currentUserId}
+      t={t}
+      tp={tp}
+    />
+  ), [currentUserId, t, tp]);
+
+  const hasLeaderboard = leaderboard.length > 0;
+  const listHeader = useMemo(() => (
+    <View style={styles.top3Header}>
+      <Text style={styles.intro}>{t('top3_intro')}</Text>
+      <ChoiceBar
+        options={periodOptions}
+        value={period}
+        onChange={setPeriod}
+        tabs
+        label={t('top3_title')}
+      />
+      {hasLeaderboard && (
+        <Text accessibilityRole="header" style={styles.sectionTitle}>
+          {t('rankings_title')}
+        </Text>
+      )}
+    </View>
+  ), [t, periodOptions, period, hasLeaderboard]);
+
+  const listEmpty = useMemo(() => (
+    <View style={styles.card}>
+      <View
+        style={styles.emptyIcon}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+      >
+        <Ionicons name="trophy-outline" size={44} color={PRIMARY_DEEP} />
+      </View>
+      <Text style={styles.emptyTitle}>{t('top3_empty_title')}</Text>
+    </View>
+  ), [t]);
 
   return (
-    <Page title={t('top3_title')} goBack={goBack}>
-      <Text style={styles.intro}>{t('top3_intro')}</Text>
-
-      <View style={styles.tabs}>
-        {['monthly', 'annual'].map((p) => (
-          <TouchableOpacity
-            key={p}
-            accessibilityRole="tab"
-            accessibilityLabel={p === 'monthly' ? t('this_month') : t('this_year')}
-            accessibilityState={{ selected: period === p }}
-            style={[styles.tab, period === p && styles.tabActive]}
-            onPress={() => setPeriod(p)}
-          >
-            <Text style={[styles.tabText, period === p && styles.tabTextActive]}>
-              {p === 'monthly' ? t('this_month') : t('this_year')}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </View>
-
-      {leaderboard.length === 0 ? (
-        <View style={styles.card}>
-          <View style={styles.emptyIcon}>
-            <Ionicons name="trophy-outline" size={44} color={PRIMARY_DEEP} />
-          </View>
-          <Text style={styles.emptyTitle}>{t('top3_empty_title')}</Text>
-        </View>
-      ) : (
-        <>
-          <Text style={styles.sectionTitle}>{t('rankings_title')}</Text>
-          {leaderboard.map((entry) => {
-            const isTop3 = entry.attendanceCount > 0 && entry.rank <= 3;
-            const isYou = entry.user.id === currentUser?.id;
-            return (
-              <View
-                key={entry.user.id}
-                style={[styles.card, styles.rowCard, isYou && styles.youCard]}
-                accessible
-                accessibilityLabel={tp('rank_a11y', entry.attendanceCount, { rank: entry.rank, name: entry.user.name, you: isYou ? t('you_a11y_suffix') : '' })}
-              >
-                <View style={[styles.rankBadge, isTop3 && styles.rankBadgeTop]}>
-                  <Text style={[styles.rankText, !isTop3 && styles.rankTextOther]}>{entry.rank}</Text>
-                </View>
-                <View style={styles.rowText}>
-                  <Text style={styles.rowTitle}>
-                    {entry.user.name}
-                    {isYou ? ` ${t('you_paren')}` : ''}
-                  </Text>
-                  <Text style={styles.meta}>{entry.user.city}</Text>
-                  <View style={styles.verifiedRow}>
-                    <Ionicons name="checkmark-circle" size={20} color={COLORS.green} />
-                    <Text style={styles.verifiedText}>{tp('verified_days', entry.attendanceCount)}</Text>
-                  </View>
-                </View>
-              </View>
-            );
-          })}
-        </>
-      )}
-    </Page>
+    <ListPage title={t('top3_title')} goBack={goBack}>
+      <FlashList
+        data={leaderboard}
+        renderItem={renderItem}
+        keyExtractor={keyByEntryUserId}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ItemSeparatorComponent={ListSeparator}
+        contentContainerStyle={styles.listContent}
+        extraData={extraData}
+      />
+    </ListPage>
   );
 }
+
+const HistorySectionHeader = React.memo(function HistorySectionHeader({ title, first }) {
+  return (
+    <Text accessibilityRole="header" style={[styles.sectionTitle, first && styles.sectionTitleFirst]}>
+      {title}
+    </Text>
+  );
+});
+
+const HistoryEmptyCard = React.memo(function HistoryEmptyCard({ icon, title }) {
+  return (
+    <View style={styles.card}>
+      <View
+        style={styles.emptyIcon}
+        importantForAccessibility="no-hide-descendants"
+        accessibilityElementsHidden
+      >
+        <Ionicons name={icon} size={44} color={PRIMARY_DEEP} />
+      </View>
+      <Text style={styles.emptyTitle}>{title}</Text>
+    </View>
+  );
+});
+
+const PersonalHistoryRow = React.memo(function PersonalHistoryRow({
+  attendance,
+  viharTitle,
+  language,
+  t,
+}) {
+  const dateStr = String(attendance.date || '');
+  return (
+    <View style={[styles.card, styles.rowCard]}>
+      <View style={styles.dateBox}>
+        <Text style={styles.dateDay}>{dateStr.slice(8, 10)}</Text>
+        <Text style={styles.dateMon}>{formatMonth(dateStr, language)}</Text>
+      </View>
+      <View style={styles.rowText}>
+        <Text style={styles.rowTitle}>{viharTitle}</Text>
+        <Text style={styles.meta}>{formatDate(dateStr, language)}</Text>
+        <View style={styles.verifiedRow}>
+          <Ionicons
+            accessible={false}
+            name={attendance.verified ? 'shield-checkmark' : 'time-outline'}
+            size={20}
+            color={attendance.verified ? COLORS.green : '#92400E'}
+          />
+          <Text style={[styles.verifiedText, !attendance.verified && styles.awaitingText]}>
+            {t(attendance.verified ? 'marked_present_word' : 'awaiting_admin')}
+          </Text>
+          {attendance.punctual && (
+            <>
+              <Ionicons accessible={false} name="time-outline" size={20} color={COLORS.muted} />
+              <Text style={styles.meta}>{t('punctual_word')}</Text>
+            </>
+          )}
+        </View>
+      </View>
+    </View>
+  );
+});
+
+const CommunityHistoryRow = React.memo(function CommunityHistoryRow({
+  attendance,
+  avatarName,
+  displayName,
+  viharTitle,
+  language,
+}) {
+  return (
+    <View style={[styles.card, styles.rowCard]}>
+      <Avatar name={avatarName} size={52} color={PRIMARY_DEEP} />
+      <View style={styles.rowText}>
+        <Text style={styles.rowTitle}>{displayName}</Text>
+        <Text style={styles.meta}>
+          {formatDate(attendance.date, language)} • {viharTitle}
+        </Text>
+      </View>
+      <Ionicons
+        accessible={false}
+        name={attendance.verified ? 'shield-checkmark' : 'time-outline'}
+        size={28}
+        color={attendance.verified ? COLORS.green : '#92400E'}
+      />
+    </View>
+  );
+});
 
 // Module 9 - Seva History
 export function HistoryScreen({ goBack }) {
-  const { state, currentUser, userById, t, language } = useApp();
-  const mine = state.attendance.filter(a => a.userId === currentUser.id).sort((a, b) => b.date.localeCompare(a.date));
-  const all = canAdmin(currentUser.role) ? state.attendance.slice().sort((a, b) => b.date.localeCompare(a.date)).slice(0, 15) : [];
+  const { state, indexes, userById, viharById } = useAppData();
+  const { currentUser } = useAuth();
+  const { t, language } = useI18n();
+
+  const userId = currentUser?.id;
+  const isAdmin = !!currentUser && canAdmin(currentUser.role);
+
+  const mine = useMemo(() => {
+    if (!userId) return [];
+    const raw = indexes?.attByUser
+      ? indexes.attByUser.get(userId) || []
+      : (state?.attendance || []).filter((a) => a.userId === userId);
+    return [...raw].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  }, [indexes?.attByUser, state?.attendance, userId]);
+
+  const community = useMemo(() => {
+    if (!isAdmin) return [];
+    return [...(state?.attendance || [])]
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+      .slice(0, 15);
+  }, [isAdmin, state?.attendance]);
+
+  const items = useMemo(() => {
+    const viharsById = indexes?.viharsById;
+    const usersById = indexes?.usersById;
+    const list = [
+      {
+        id: 'sec-mine',
+        type: 'sectionHeader',
+        title: t('my_attendance_title', { count: mine.length }),
+        first: true,
+      },
+    ];
+
+    if (mine.length === 0) {
+      list.push({
+        id: 'empty-mine',
+        type: 'empty',
+        icon: 'calendar-outline',
+        title: t('no_seva_yet_title'),
+      });
+    } else {
+      for (const a of mine) {
+        const vihar = viharsById ? viharsById.get(a.viharId) : viharById?.(a.viharId);
+        list.push({
+          id: `mine-${a.id}`,
+          type: 'mine',
+          attendance: a,
+          viharTitle: vihar ? vihar.title : a.viharId,
+        });
+      }
+    }
+
+    if (community.length > 0) {
+      list.push({
+        id: 'sec-community',
+        type: 'sectionHeader',
+        title: t('recent_community_title'),
+        first: false,
+      });
+      for (const a of community) {
+        const user = usersById ? usersById.get(a.userId) : userById?.(a.userId);
+        const vihar = viharsById ? viharsById.get(a.viharId) : viharById?.(a.viharId);
+        list.push({
+          id: `community-${a.id}`,
+          type: 'community',
+          attendance: a,
+          avatarName: user?.name,
+          displayName: user?.name || a.userId,
+          viharTitle: vihar ? vihar.title : a.viharId,
+        });
+      }
+    }
+
+    return list;
+  }, [mine, community, indexes?.viharsById, indexes?.usersById, viharById, userById, t]);
+
+  const renderItem = useCallback(({ item }) => {
+    switch (item.type) {
+      case 'sectionHeader':
+        return <HistorySectionHeader title={item.title} first={item.first} />;
+      case 'mine':
+        return (
+          <PersonalHistoryRow
+            attendance={item.attendance}
+            viharTitle={item.viharTitle}
+            language={language}
+            t={t}
+          />
+        );
+      case 'community':
+        return (
+          <CommunityHistoryRow
+            attendance={item.attendance}
+            avatarName={item.avatarName}
+            displayName={item.displayName}
+            viharTitle={item.viharTitle}
+            language={language}
+          />
+        );
+      default:
+        return <HistoryEmptyCard icon={item.icon} title={item.title} />;
+    }
+  }, [language, t]);
 
   return (
-    <Page title={t('history_title')} goBack={goBack}>
-
-
-      <Text style={styles.sectionTitle}>{t('my_attendance_title', { count: mine.length })}</Text>
-      {mine.length === 0 && (
-        <View style={styles.card}>
-          <View style={styles.emptyIcon}>
-            <Ionicons name="calendar-outline" size={44} color={PRIMARY_DEEP} />
-          </View>
-          <Text style={styles.emptyTitle}>{t('no_seva_yet_title')}</Text>
-        </View>
-      )}
-      {mine.map((a) => {
-        const v = state.vihars.find(x => x.id === a.viharId);
-        return (
-          <View key={a.id} style={[styles.card, styles.rowCard]}>
-            <View style={styles.dateBox}>
-              <Text style={styles.dateDay}>{a.date.slice(8, 10)}</Text>
-              <Text style={styles.dateMon}>{formatMonth(a.date, language)}</Text>
-            </View>
-            <View style={styles.rowText}>
-              <Text style={styles.rowTitle}>{v ? v.title : a.viharId}</Text>
-              <Text style={styles.meta}>{formatDate(a.date, language)}</Text>
-              <View style={styles.verifiedRow}>
-                <Ionicons
-                  accessible={false}
-                  name={a.verified ? 'shield-checkmark' : 'time-outline'}
-                  size={20}
-                  color={a.verified ? COLORS.green : '#92400E'}
-                />
-                <Text style={[styles.verifiedText, !a.verified && styles.awaitingText]}>
-                  {t(a.verified ? 'marked_present_word' : 'awaiting_admin')}
-                </Text>
-                {a.punctual && (
-                  <>
-                    <Ionicons accessible={false} name="time-outline" size={20} color={COLORS.muted} />
-                    <Text style={styles.meta}>{t('punctual_word')}</Text>
-                  </>
-                )}
-              </View>
-            </View>
-          </View>
-        );
-      })}
-
-      {all.length > 0 && <Text style={styles.sectionTitle}>{t('recent_community_title')}</Text>}
-      {all.map((a) => (
-        <View key={a.id} style={[styles.card, styles.rowCard]}>
-          <Avatar name={userById(a.userId)?.name} size={52} color={PRIMARY_DEEP} />
-          <View style={styles.rowText}>
-            <Text style={styles.rowTitle}>{userById(a.userId)?.name || a.userId}</Text>
-            <Text style={styles.meta}>
-              {formatDate(a.date, language)} • {state.vihars.find(x => x.id === a.viharId)?.title || a.viharId}
-            </Text>
-          </View>
-          <Ionicons
-            accessible={false}
-            name={a.verified ? 'shield-checkmark' : 'time-outline'}
-            size={28}
-            color={a.verified ? COLORS.green : '#92400E'}
-          />
-        </View>
-      ))}
-    </Page>
+    <ListPage title={t('history_title')} goBack={goBack}>
+      <FlashList
+        data={items}
+        renderItem={renderItem}
+        keyExtractor={keyById}
+        getItemType={typeOfItem}
+        ItemSeparatorComponent={ListSeparator}
+        contentContainerStyle={styles.listContent}
+        extraData={language}
+      />
+    </ListPage>
   );
 }
 
-// Mistral: cream page (Page header), white 12px panels on beige-deep hairlines,
+// Mistral: cream page (ListPage header), white 12px panels on beige-deep hairlines,
 // 8px controls/tiles, orange-deep selected actions, sunshine top-rank badge,
 // Plus Jakarta Sans display over Manrope body. Sizes/touch targets unchanged.
 const styles = StyleSheet.create({
+  listContent: {
+    paddingTop: 18,
+    paddingBottom: 36,
+  },
+  listGap: {
+    height: 18,
+  },
+  top3Header: {
+    gap: 18,
+    marginBottom: 18,
+  },
   intro: {
     fontFamily: FONTS.regular,
     fontSize: 18,
@@ -173,6 +383,9 @@ const styles = StyleSheet.create({
     lineHeight: 27,
     color: COLORS.ink,
     marginTop: 18,
+  },
+  sectionTitleFirst: {
+    marginTop: 0,
   },
   card: {
     backgroundColor: COLORS.card,
@@ -215,6 +428,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     lineHeight: 22,
     color: COLORS.green,
+    fontVariant: ['tabular-nums'],
   },
   awaitingText: {
     color: '#92400E',
@@ -222,37 +436,6 @@ const styles = StyleSheet.create({
   youCard: {
     borderColor: COLORS.green,
     borderWidth: 2,
-  },
-  tabs: {
-    flexDirection: 'row',
-    backgroundColor: COLORS.card,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 12,
-    padding: 6,
-    gap: 6,
-  },
-  tab: {
-    flex: 1,
-    minHeight: 56,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-  },
-  tabActive: {
-    backgroundColor: PRIMARY_DEEP,
-  },
-  tabText: {
-    fontFamily: FONTS.bold,
-    fontSize: 18,
-    lineHeight: 24,
-    color: COLORS.ink,
-    textAlign: 'center',
-  },
-  tabTextActive: {
-    color: '#FFFFFF',
   },
   rankBadge: {
     width: 56,
@@ -264,6 +447,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 4,
+    flexShrink: 0,
   },
   rankBadgeTop: {
     backgroundColor: COLORS.sunshine,
@@ -274,6 +458,8 @@ const styles = StyleSheet.create({
     fontSize: 22,
     lineHeight: 27,
     color: COLORS.ink,
+    fontVariant: ['tabular-nums'],
+    textAlign: 'center',
   },
   rankTextOther: {
     color: PRIMARY_DEEP,
@@ -287,12 +473,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 8,
     paddingHorizontal: 6,
+    flexShrink: 0,
   },
   dateDay: {
     fontFamily: FONTS.display,
     color: '#FFFFFF',
     fontSize: 22,
     lineHeight: 27,
+    fontVariant: ['tabular-nums'],
   },
   dateMon: {
     fontFamily: FONTS.bold,

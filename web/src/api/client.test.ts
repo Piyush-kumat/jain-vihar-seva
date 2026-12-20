@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from './client';
+import { api, clearStateCache } from './client';
 
 const snapshot = {
   currentUserId: 'u1',
@@ -26,22 +26,24 @@ const snapshot = {
   },
 };
 
-function respond(body: unknown, status = 200): Response {
+function respond(body: unknown, status = 200, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
   });
 }
 
 const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => respond(snapshot));
 
 beforeEach(() => {
+  clearStateCache();
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(respond(snapshot));
   vi.stubGlobal('fetch', fetchMock);
 });
 
 afterEach(() => {
+  clearStateCache();
   vi.unstubAllGlobals();
 });
 
@@ -73,6 +75,48 @@ describe('api client', () => {
     expect(url).toBe('/api/state');
     expect(init?.method).toBe('GET');
     expect((init?.headers as Record<string, string>).Authorization).toBe('Bearer session-token');
+  });
+
+  it('reuses the cached snapshot on 304 Not Modified via ETag / If-None-Match per token', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(snapshot, 200, { ETag: '"snap-v1"' }))
+      .mockResolvedValueOnce(new Response(null, { status: 304, headers: { ETag: '"snap-v1"' } }))
+      .mockResolvedValueOnce(respond(snapshot, 200, { ETag: '"snap-other"' }));
+
+    const first = await api.fetchState('token-a');
+    expect((lastCall().init?.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+
+    const second = await api.fetchState('token-a');
+    expect((lastCall().init?.headers as Record<string, string>)['If-None-Match']).toBe('"snap-v1"');
+    expect(second).toBe(first);
+
+    // Different token must not receive token-a's ETag.
+    await api.fetchState('token-b');
+    expect((lastCall().init?.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+  });
+
+  it('clears the ETag cache on mutations, 401 responses, and logout', async () => {
+    fetchMock
+      .mockResolvedValueOnce(respond(snapshot, 200, { ETag: '"snap-v1"' }))
+      .mockResolvedValueOnce(respond({ ...snapshot, id: 'v1' }))
+      .mockResolvedValueOnce(respond(snapshot, 200, { ETag: '"snap-v2"' }))
+      .mockResolvedValueOnce(respond({ ok: true }))
+      .mockResolvedValueOnce(respond(snapshot, 200, { ETag: '"snap-v3"' }))
+      .mockResolvedValueOnce(respond({ error: 'Expired' }, 401))
+      .mockResolvedValueOnce(respond(snapshot, 200));
+
+    await api.fetchState('session-token');
+    await api.deleteVihar('session-token', 'v1');
+    await api.fetchState('session-token');
+    expect((lastCall().init?.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+
+    await api.logout('session-token');
+    await api.fetchState('session-token');
+    expect((lastCall().init?.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
+
+    await expect(api.fetchState('session-token')).rejects.toMatchObject({ status: 401 });
+    await api.fetchState('session-token');
+    expect((lastCall().init?.headers as Record<string, string>)['If-None-Match']).toBeUndefined();
   });
 
   it('posts the confirmed deletion payload to /vihars/delete', async () => {

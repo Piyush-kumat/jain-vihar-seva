@@ -2,7 +2,7 @@
   "expo": {
     "name": "Vihar Hub",
     "slug": "jain-vihar-seva",
-    "version": "1.6.0",
+    "version": "1.7.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/vihar-hub.png",
@@ -10,15 +10,16 @@
       "**/*"
     ],
     "android": {
-      "versionCode": 7,
+      "versionCode": 8,
       "package": "com.piyushkumat.jainviharseva",
       "softwareKeyboardLayoutMode": "resize"
     },
     "ios": {
-      "buildNumber": "7",
+      "buildNumber": "8",
       "supportsTablet": true,
       "bundleIdentifier": "com.piyushkumat.jainviharseva",
       "infoPlist": {
+        "CADisableMinimumFrameDurationOnPhone": true,
         "LSApplicationQueriesSchemes": [
           "comgooglemaps",
           "maps"
@@ -28,8 +29,10 @@
     "scheme": "jainviharseva",
     "plugins": [
       "./plugins/withMapsQueries",
+      "./plugins/withAndroidReleaseTuning",
       "expo-secure-store",
       "expo-font",
+      "expo-image",
       "@react-native-community/datetimepicker",
       [
         "expo-image-picker",

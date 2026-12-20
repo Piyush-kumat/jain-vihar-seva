@@ -1,23 +1,32 @@
 import Text from './AppText';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Image,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   useWindowDimensions,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
+import * as Haptics from 'expo-haptics';
+import Animated, {
+  Easing,
+  useAnimatedStyle,
+  useReducedMotion,
+  useSharedValue,
+  withTiming,
+} from 'react-native-reanimated';
 import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { COLORS, FONTS } from '../theme';
-import { useApp } from '../store/AppContext';
+import { useI18n } from '../store/AppContext';
 import { PrimaryButton, SecondaryButton } from './ui';
 import { fetchAuthedDataUrl } from './AuthedImage';
-import { saveImageToGallery, shareImage, writeBase64Image } from '../services/media';
+import { deleteTempFile, saveImageToGallery, shareImage, writeBase64Image } from '../services/media';
 
 // A 4:5 (1080×1350) editorial Vihar commemorative card the admin can save or
 // share to WhatsApp and Instagram. Drawn onto an HTML5 canvas inside a hidden
@@ -25,6 +34,27 @@ import { saveImageToGallery, shareImage, writeBase64Image } from '../services/me
 // screenshot dependency.
 const W = 1080;
 const H = 1350;
+const HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 };
+const ORIGIN_WHITELIST = ['*'];
+const VALID_THEMES = ['sunrise', 'royal', 'ivory'];
+
+function hapticSelection() {
+  if (Platform.OS === 'web') return;
+  try {
+    Promise.resolve(Haptics.selectionAsync()).catch(() => {});
+  } catch { /* unsupported platform */ }
+}
+
+function hapticNotification(ok) {
+  if (Platform.OS === 'web') return;
+  try {
+    Promise.resolve(
+      Haptics.notificationAsync(
+        ok ? Haptics.NotificationFeedbackType.Success : Haptics.NotificationFeedbackType.Error,
+      ),
+    ).catch(() => {});
+  } catch { /* unsupported platform */ }
+}
 
 export const POSTER_THEMES = [
   { id: 'sunrise', labelKey: 'poster_theme_sunrise', swatch: ['#cc3a05', '#ff9924'] },
@@ -42,19 +72,23 @@ const clean = (value, max) => {
 const js = value => JSON.stringify(value).replace(/</g, '\\u003c');
 
 export function posterHtml(poster, options = {}) {
-  const theme = ['sunrise', 'royal', 'ivory'].includes(options.theme || poster.theme)
+  const theme = VALID_THEMES.includes(options.theme || poster.theme)
     ? (options.theme || poster.theme)
     : 'sunrise';
   const showPhoto = options.showPhoto !== undefined ? !!options.showPhoto : poster.showPhoto !== false;
-  const photoDataUrl = showPhoto && typeof (options.photoDataUrl ?? poster.photoDataUrl) === 'string'
-    && (options.photoDataUrl ?? poster.photoDataUrl).startsWith('data:image/')
-    ? (options.photoDataUrl ?? poster.photoDataUrl)
+  const rawPhoto = options.photoDataUrl ?? poster.photoDataUrl;
+  const photoDataUrl = typeof rawPhoto === 'string' && rawPhoto.startsWith('data:image/')
+    ? rawPhoto
     : '';
   const renderId = String(options.renderId ?? '');
+  const sessionId = String(options.sessionId ?? '');
+  const autoRender = options.autoRender !== false;
 
   const data = {
     theme,
+    showPhoto,
     renderId,
+    sessionId,
     photoDataUrl,
     title: clean(poster.title, 96),
     sadhuName: clean(poster.sadhuName, 76),
@@ -244,7 +278,7 @@ const PALETTES={
   },
 };
 
-const T=PALETTES[D.theme]||PALETTES.sunrise;
+let T=PALETTES[D.theme]||PALETTES.sunrise;
 
 const isLatin=s=>/^[\\x20-\\x7E\\u00A0-\\u024F·–—✦•✓→←]+$/.test(String(s||''));
 
@@ -764,6 +798,18 @@ function drawMetaStrip(startX,yCenter,maxW,color,iconColor){
 }
 
 function render(photoImg){
+  x.setTransform(1,0,0,1,0,0);
+  x.clearRect(0,0,W,H);
+  x.save();
+  x.globalAlpha=1;
+  x.shadowColor='transparent';
+  x.shadowBlur=0;
+  x.shadowOffsetX=0;
+  x.shadowOffsetY=0;
+  x.textAlign='left';
+  x.textBaseline='alphabetic';
+  x.setLineDash([]);
+
   const hasPhoto=!!photoImg;
   const hasSadhu=!!(D.sadhuName||D.sadhuCount>0);
   const hasSadhvi=!!(D.sadhviName||D.sadhviCount>0);
@@ -1572,30 +1618,91 @@ function render(photoImg){
   sg.addColorStop(1,'#ffd900');
   x.fillStyle=sg;
   x.fillRect(0,stripeY,W,stripeH);
+  x.restore();
 
-  const send=payload=>{try{window.ReactNativeWebView.postMessage(JSON.stringify(payload));}catch(e){}};
+  const cacheKey=D.theme+':'+(D.showPhoto?'1':'0');
   try{
     const mime=hasPhoto?'image/jpeg':'image/png';
     const dataUrl=hasPhoto?c.toDataURL('image/jpeg',0.95):c.toDataURL('image/png');
-    send({type:'image',mime,id:D.renderId,data:dataUrl});
+    send({type:'image',mime,id:D.renderId,cacheKey,data:dataUrl});
   }catch(e){
-    send({type:'error',id:D.renderId});
+    send({type:'error',id:D.renderId,cacheKey});
   }
 }
 
-if(D.photoDataUrl){
+function send(payload){
+  try{
+    const out=D.sessionId?Object.assign({},payload,{session:D.sessionId}):payload;
+    window.ReactNativeWebView.postMessage(JSON.stringify(out));
+  }catch(e){}
+}
+
+let cachedPhotoImg=null;
+let photoLoadState=D.photoDataUrl?'idle':'none';
+let photoWaiters=[];
+
+function ensurePhotoLoaded(cb){
+  if(!D.photoDataUrl||photoLoadState==='error'||photoLoadState==='none'){
+    cb(null);
+    return;
+  }
+  if(photoLoadState==='loaded'){
+    cb(cachedPhotoImg);
+    return;
+  }
+  photoWaiters.push(cb);
+  if(photoLoadState==='loading')return;
+  photoLoadState='loading';
   const img=new Image();
-  img.onload=()=>render(img);
-  img.onerror=()=>render(null);
+  img.onload=()=>{
+    cachedPhotoImg=img;
+    photoLoadState='loaded';
+    const list=photoWaiters;
+    photoWaiters=[];
+    for(let i=0;i<list.length;i++)list[i](img);
+  };
+  img.onerror=()=>{
+    cachedPhotoImg=null;
+    photoLoadState='error';
+    const list=photoWaiters;
+    photoWaiters=[];
+    for(let i=0;i<list.length;i++)list[i](null);
+  };
   img.src=D.photoDataUrl;
-}else{
-  render(null);
+}
+
+let activeRid='';
+window.__renderPoster=function(theme,showPhoto,rid){
+  const nextTheme=PALETTES[theme]?theme:'sunrise';
+  const nextRid=String(rid??'');
+  activeRid=nextRid;
+  D.theme=nextTheme;
+  D.showPhoto=!!showPhoto;
+  D.renderId=nextRid;
+  T=PALETTES[D.theme]||PALETTES.sunrise;
+  if(D.showPhoto&&D.photoDataUrl){
+    ensurePhotoLoaded(img=>{
+      if(activeRid!==nextRid)return;
+      render(img);
+    });
+  }else{
+    render(null);
+  }
+};
+
+if(D.photoDataUrl){
+  ensurePhotoLoaded(()=>{});
+}
+send({type:'ready'});
+if(${autoRender ? 'true' : 'false'}){
+  window.__renderPoster(D.theme,D.showPhoto,D.renderId);
 }
 </script>`;
 }
 
-export function PosterSheet({ visible, poster, photoSource, onClose }) {
-  const { t } = useApp();
+export const PosterSheet = React.memo(function PosterSheet({ visible, poster, photoSource, onClose }) {
+  const { t } = useI18n();
+  const reduced = useReducedMotion();
   const { width: screenW, height: screenH, fontScale } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const stackThemes = screenW / fontScale < 330;
@@ -1607,7 +1714,36 @@ export function PosterSheet({ visible, poster, photoSource, onClose }) {
   const [rendering, setRendering] = useState(false);
   const [status, setStatus] = useState(null);
   const [busy, setBusy] = useState(false);
-  const renderSeq = useRef(0);
+
+  const webViewRef = useRef(null);
+  const renderCacheRef = useRef(new Map());
+  const renderSeqRef = useRef(0);
+  const sessionSeqRef = useRef(0);
+  const activeSessionRef = useRef('');
+  const activeRenderIdRef = useRef('');
+  const webViewReadyRef = useRef(false);
+  const pendingRenderRef = useRef(null);
+
+  const sheetOffset = useSharedValue(36);
+  useEffect(() => {
+    if (visible) {
+      if (reduced) {
+        sheetOffset.value = 0;
+      } else {
+        sheetOffset.value = 36;
+        sheetOffset.value = withTiming(0, {
+          duration: 220,
+          easing: Easing.out(Easing.cubic),
+        });
+      }
+    } else {
+      sheetOffset.value = reduced ? 0 : 36;
+    }
+  }, [visible, reduced, sheetOffset]);
+
+  const sheetAnimStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: sheetOffset.value }],
+  }));
 
   const photoUri = photoSource?.uri || '';
   const photoAuth = photoSource?.headers?.Authorization || '';
@@ -1615,6 +1751,11 @@ export function PosterSheet({ visible, poster, photoSource, onClose }) {
 
   useEffect(() => {
     if (!visible) {
+      renderCacheRef.current.clear();
+      webViewReadyRef.current = false;
+      pendingRenderRef.current = null;
+      activeRenderIdRef.current = '';
+      activeSessionRef.current = '';
       setRendered(null);
       setStatus(null);
       setBusy(false);
@@ -1629,89 +1770,199 @@ export function PosterSheet({ visible, poster, photoSource, onClose }) {
       setPhotoSettled(true);
       return;
     }
-    let alive = true;
+    const controller = new AbortController();
     setPhotoSettled(false);
     setPhotoDataUrl(null);
     (async () => {
       try {
-        const dataUrl = await fetchAuthedDataUrl({
-          uri: photoUri,
-          headers: photoAuth ? { Authorization: photoAuth } : {},
-        });
-        if (alive) setPhotoDataUrl(dataUrl);
+        const dataUrl = await fetchAuthedDataUrl(
+          {
+            uri: photoUri,
+            headers: photoAuth ? { Authorization: photoAuth } : {},
+          },
+          controller.signal,
+        );
+        if (!controller.signal.aborted) setPhotoDataUrl(dataUrl);
       } catch {
-        if (alive) setPhotoDataUrl(null);
+        if (!controller.signal.aborted) setPhotoDataUrl(null);
       } finally {
-        if (alive) setPhotoSettled(true);
+        if (!controller.signal.aborted) setPhotoSettled(true);
       }
     })();
-    return () => { alive = false; };
+    return () => { controller.abort(); };
   }, [visible, photoUri, photoAuth]);
 
   const posterKey = visible && poster ? JSON.stringify(poster) : '';
-  const activePhotoUrl = includePhoto ? photoDataUrl : '';
-  const renderSpec = useMemo(() => {
+
+  // Build base HTML ONCE per open poster + photoDataUrl (never rebuilt on theme
+  // or includePhoto toggle). The WebView stays mounted and redraws via
+  // window.__renderPoster(...) using its in-memory cached Image object.
+  const baseSpec = useMemo(() => {
     if (!visible || !posterKey || !photoSettled) return null;
-    renderSeq.current += 1;
-    const id = String(renderSeq.current);
+    sessionSeqRef.current += 1;
+    const sessionId = String(sessionSeqRef.current);
     return {
-      id,
+      sessionId,
       html: posterHtml(JSON.parse(posterKey), {
-        theme,
-        showPhoto: includePhoto && !!photoDataUrl,
-        photoDataUrl: activePhotoUrl,
-        renderId: id,
+        theme: 'sunrise',
+        showPhoto: !!photoDataUrl,
+        photoDataUrl: photoDataUrl || '',
+        sessionId,
+        autoRender: false,
       }),
     };
-  }, [visible, posterKey, photoSettled, theme, includePhoto, photoDataUrl, activePhotoUrl]);
+  }, [visible, posterKey, photoSettled, photoDataUrl]);
 
-  const renderId = renderSpec?.id || '';
-  const html = renderSpec?.html || '';
+  const webViewSource = useMemo(
+    () => (baseSpec?.html ? { html: baseSpec.html } : null),
+    [baseSpec],
+  );
 
+  const injectPosterRender = useCallback((nextTheme, nextShowPhoto, rid) => {
+    const safeTheme = VALID_THEMES.includes(nextTheme) ? nextTheme : 'sunrise';
+    const script =
+      `if(window.__renderPoster){window.__renderPoster(${JSON.stringify(safeTheme)},${nextShowPhoto ? 'true' : 'false'},${JSON.stringify(rid)});}true;`;
+    webViewRef.current?.injectJavaScript(script);
+  }, []);
+
+  // Reset per-poster render cache and WebView readiness whenever the base
+  // poster identity or photo payload changes.
   useEffect(() => {
-    if (html) setRendering(true);
-  }, [html]);
+    renderCacheRef.current.clear();
+    webViewReadyRef.current = false;
+    pendingRenderRef.current = null;
+    activeRenderIdRef.current = '';
+    activeSessionRef.current = baseSpec?.sessionId || '';
+    if (!baseSpec) {
+      setRendered(null);
+      setRendering(false);
+    }
+  }, [baseSpec]);
+
+  const effectiveShowPhoto = includePhoto && !!photoDataUrl;
+
+  // Serve cached theme/photo combinations instantaneously (0ms, zero WebView work),
+  // otherwise dispatch an in-place canvas redraw to the persistent WebView.
+  useEffect(() => {
+    if (!visible || !baseSpec) return;
+    const cacheKey = `${theme}:${effectiveShowPhoto ? '1' : '0'}`;
+    const cached = renderCacheRef.current.get(cacheKey);
+    if (cached) {
+      activeRenderIdRef.current = '';
+      pendingRenderRef.current = null;
+      setRendered(cached);
+      setRendering(false);
+      return;
+    }
+    renderSeqRef.current += 1;
+    const rid = String(renderSeqRef.current);
+    activeRenderIdRef.current = rid;
+    setRendering(true);
+    if (webViewReadyRef.current) {
+      pendingRenderRef.current = null;
+      injectPosterRender(theme, effectiveShowPhoto, rid);
+    } else {
+      pendingRenderRef.current = { theme, showPhoto: effectiveShowPhoto, rid };
+    }
+  }, [visible, baseSpec, theme, effectiveShowPhoto, injectPosterRender]);
+
+  const handleWebViewMessage = useCallback(event => {
+    try {
+      const payload = JSON.parse(event.nativeEvent.data);
+      if (payload.session && payload.session !== activeSessionRef.current) return;
+      if (payload.type === 'ready') {
+        webViewReadyRef.current = true;
+        const pending = pendingRenderRef.current;
+        if (pending) {
+          pendingRenderRef.current = null;
+          injectPosterRender(pending.theme, pending.showPhoto, pending.rid);
+        }
+        return;
+      }
+      if ((payload.type === 'image' || payload.type === 'png') && payload.data) {
+        const result = { data: payload.data, mime: payload.mime || 'image/jpeg' };
+        if (payload.cacheKey) {
+          renderCacheRef.current.set(payload.cacheKey, result);
+        }
+        if (!payload.id || payload.id === activeRenderIdRef.current) {
+          setRendered(result);
+          setRendering(false);
+        }
+      } else if (!payload.id || payload.id === activeRenderIdRef.current) {
+        setRendering(false);
+        setStatus({ ok: false, text: t('poster_failed') });
+      }
+    } catch {
+      setRendering(false);
+      setStatus({ ok: false, text: t('poster_failed') });
+    }
+  }, [injectPosterRender, t]);
+
+  const handleWebViewError = useCallback(() => {
+    setRendering(false);
+    setStatus({ ok: false, text: t('poster_failed') });
+  }, [t]);
 
   const previewHeight = Math.max(240, Math.min(Math.round(screenH * 0.48), 440));
 
-  async function run(mode) {
+  const run = useCallback(async mode => {
     if (!rendered?.data || busy) return;
     setBusy(true);
     setStatus(null);
+    let uri = null;
     try {
       const base64 = rendered.data.split(',')[1];
       const isPng = rendered.mime === 'image/png';
-      const uri = await writeBase64Image(base64, isPng ? 'png' : 'jpg');
+      uri = await writeBase64Image(base64, isPng ? 'png' : 'jpg');
       if (mode === 'share') {
-        await shareImage(uri, isPng ? 'image/png' : 'image/jpeg', t('poster_share'));
+        const shared = await shareImage(uri, isPng ? 'image/png' : 'image/jpeg', t('poster_share'));
+        if (shared?.error) throw new Error(shared.error);
+        hapticNotification(true);
       } else {
         const saved = await saveImageToGallery(uri);
         if (saved.error === 'permission') throw Object.assign(new Error('permission'), { code: 'permission' });
         setStatus({ ok: true, text: t('poster_saved') });
+        hapticNotification(true);
       }
     } catch (error) {
       setStatus({ ok: false, text: error.code === 'permission' ? t('poster_gallery_permission') : t('poster_failed') });
+      hapticNotification(false);
     } finally {
+      if (mode === 'save' && uri) {
+        await deleteTempFile(uri);
+      }
       setBusy(false);
     }
-  }
+  }, [rendered, busy, t]);
+
+  const handleRequestClose = useCallback(() => {
+    if (!busy) onClose();
+  }, [busy, onClose]);
+
+  const handleSave = useCallback(() => { run('save'); }, [run]);
+  const handleShare = useCallback(() => { run('share'); }, [run]);
+  const handleTogglePhoto = useCallback(() => {
+    hapticSelection();
+    setStatus(null);
+    setIncludePhoto(v => !v);
+  }, []);
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={() => { if (!busy) onClose(); }} transparent>
+    <Modal visible={visible} animationType={reduced ? 'none' : 'fade'} onRequestClose={handleRequestClose} transparent>
       <View style={s.backdrop}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t('cancel')}
-          onPress={() => { if (!busy) onClose(); }}
+          onPress={handleRequestClose}
           style={StyleSheet.absoluteFill}
         />
-        <View style={[s.sheet, { paddingBottom: Math.max(22, insets.bottom + 14) }]}>
+        <Animated.View style={[s.sheet, { paddingBottom: Math.max(22, insets.bottom + 14) }, sheetAnimStyle]}>
           <View style={s.head}>
             <Text style={s.title} accessibilityRole="header">{t('poster_card_title')}</Text>
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t('cancel')}
-              hitSlop={8}
+              hitSlop={HIT_SLOP}
               onPress={onClose}
               style={({ pressed }) => [s.close, pressed && s.pressed]}
             >
@@ -1733,7 +1984,13 @@ export function PosterSheet({ visible, poster, photoSource, onClose }) {
                     accessibilityRole="radio"
                     accessibilityState={{ checked: selected }}
                     accessibilityLabel={t(item.labelKey)}
-                    onPress={() => { if (!selected) { setStatus(null); setTheme(item.id); } }}
+                    onPress={() => {
+                      if (!selected) {
+                        hapticSelection();
+                        setStatus(null);
+                        setTheme(item.id);
+                      }
+                    }}
                     style={({ pressed }) => [
                       s.themePill,
                       stackThemes && s.themePillStacked,
@@ -1760,7 +2017,7 @@ export function PosterSheet({ visible, poster, photoSource, onClose }) {
                 accessibilityRole="switch"
                 accessibilityState={{ checked: includePhoto }}
                 accessibilityLabel={t('poster_include_photo')}
-                onPress={() => { setStatus(null); setIncludePhoto(v => !v); }}
+                onPress={handleTogglePhoto}
                 style={({ pressed }) => [s.photoToggle, includePhoto && s.photoToggleActive, pressed && s.pressed]}
               >
                 <Ionicons
@@ -1777,7 +2034,8 @@ export function PosterSheet({ visible, poster, photoSource, onClose }) {
                 <Image
                   source={{ uri: rendered.data }}
                   style={s.previewImage}
-                  resizeMode="contain"
+                  contentFit="contain"
+                  transition={reduced ? 0 : 150}
                   accessibilityLabel={t('poster_card_title')}
                 />
               ) : (
@@ -1799,41 +2057,28 @@ export function PosterSheet({ visible, poster, photoSource, onClose }) {
             )}
 
             <PrimaryButton icon="download-outline" title={busy ? t('please_wait') : t('poster_download')}
-              disabled={!rendered?.data || busy || rendering} onPress={() => run('save')} />
+              disabled={!rendered?.data || busy || rendering} onPress={handleSave} />
             <SecondaryButton icon="share-outline" title={t('poster_share')}
-              disabled={!rendered?.data || busy || rendering} onPress={() => run('share')} />
+              disabled={!rendered?.data || busy || rendering} onPress={handleShare} />
           </ScrollView>
 
-          {!!html && (
+          {visible && !!webViewSource && (
             <WebView
-              key={renderId}
-              source={{ html }}
-              originWhitelist={['*']}
+              ref={webViewRef}
+              source={webViewSource}
+              originWhitelist={ORIGIN_WHITELIST}
               javaScriptEnabled
               style={s.hidden}
-              onMessage={event => {
-                try {
-                  const payload = JSON.parse(event.nativeEvent.data);
-                  if (payload.id && payload.id !== renderId) return;
-                  if ((payload.type === 'image' || payload.type === 'png') && payload.data) {
-                    setRendered({ data: payload.data, mime: payload.mime || 'image/jpeg' });
-                    setRendering(false);
-                  } else {
-                    setRendering(false);
-                    setStatus({ ok: false, text: t('poster_failed') });
-                  }
-                } catch {
-                  setRendering(false);
-                  setStatus({ ok: false, text: t('poster_failed') });
-                }
-              }}
+              onMessage={handleWebViewMessage}
+              onError={handleWebViewError}
+              onRenderProcessGone={handleWebViewError}
             />
           )}
-        </View>
+        </Animated.View>
       </View>
     </Modal>
   );
-}
+});
 
 const s = StyleSheet.create({
   backdrop: { flex: 1, backgroundColor: 'rgba(24,18,12,0.62)', justifyContent: 'flex-end' },

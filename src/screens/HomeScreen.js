@@ -1,11 +1,14 @@
 import Text from '../components/AppText';
-import React from 'react';
-import { Pressable, View, StyleSheet, useWindowDimensions } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
-import Svg, { Circle, Defs, LinearGradient, Path, Rect, Stop } from 'react-native-svg';
+import React, { memo, useCallback, useMemo } from 'react';
+import { View, StyleSheet, useWindowDimensions } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { FlashList } from '@shopify/flash-list';
 import { COLORS, FONTS, todayISO } from '../theme';
-import { useApp } from '../store/AppContext';
-import { Page, RouteCard } from '../components/Accessible';
+import { useAppData, useAuth, useI18n } from '../store/AppContext';
+import { ListPage, RouteCard } from '../components/Accessible';
+import { AnimatedPressable } from '../components/motion';
+
+const EMPTY_LIST = [];
 
 const byStartDate = (a, b) => String(a.startDate || '').localeCompare(String(b.startDate || ''));
 
@@ -14,129 +17,403 @@ const isPast = (vihar, today) => {
   return !!end && end < today;
 };
 
-// Bespoke sunset over layered ridges, after the Mistral hero band: a pale
-// sun sinking behind sunshine, deep-orange and ink mountain silhouettes.
-// Decorative only — the greeting text beside it carries the meaning.
-function SunsetScene() {
-  const { width } = useWindowDimensions();
-  const artW = width < 340 ? 84 : 112;
+const keyExtractor = (item) => item.key;
+const getItemType = (item) => item.type;
+const shortcutPressStyle = ({ pressed }) => (
+  pressed ? [styles.shortcut, styles.shortcutPressed] : styles.shortcut
+);
+
+// Bespoke warm sunset over layered horizon hills, built purely from RN Views
+// so the app has zero react-native-svg dependency. Decorative only — the
+// greeting text beside it carries the meaning.
+const SunsetScene = memo(function SunsetScene({ compact }) {
+  const artW = compact ? 84 : 112;
+  const artH = Math.round(artW * 0.75);
+  const s = artW / 112;
+
   return (
     <View
       accessible={false}
       importantForAccessibility="no-hide-descendants"
       accessibilityElementsHidden
-      style={[styles.sunset, { width: artW, height: Math.round(artW * 0.75) }]}
+      style={[styles.sunset, { width: artW, height: artH }]}
     >
-      <Svg width={artW} height={Math.round(artW * 0.75)} viewBox="0 0 112 84">
-        <Defs>
-          <LinearGradient id="homeSunsetSky" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0%" stopColor="#ffd06a" />
-            <Stop offset="52%" stopColor={COLORS.sunshine} />
-            <Stop offset="100%" stopColor={COLORS.primary} />
-          </LinearGradient>
-        </Defs>
-        <Rect width="112" height="84" fill="url(#homeSunsetSky)" />
-        <Path
-          d="M14 20 q4 -4 8 0 q4 -4 8 0"
-          stroke={COLORS.ink}
-          strokeWidth="1.6"
-          strokeLinecap="round"
-          fill="none"
-          opacity="0.55"
-        />
-        <Path
-          d="M32 13 q3 -3 6 0 q3 -3 6 0"
-          stroke={COLORS.ink}
-          strokeWidth="1.3"
-          strokeLinecap="round"
-          fill="none"
-          opacity="0.45"
-        />
-        <Circle cx="74" cy="36" r="14" fill="#ffe295" />
-        <Path d="M0 54 L26 32 L46 48 L70 30 L112 52 L112 84 L0 84 Z" fill="#ffa110" />
-        <Path d="M0 66 L24 46 L44 62 L68 44 L112 68 L112 84 L0 84 Z" fill={COLORS.primaryDeep} />
-        <Path d="M20 51 L24 46 L28 51 L24 49.5 Z" fill={COLORS.creamLight} opacity="0.9" />
-        <Path d="M64 49 L68 44 L72 49 L68 47.5 Z" fill={COLORS.creamLight} opacity="0.9" />
-        <Path d="M0 76 L30 62 L58 74 L86 64 L112 76 L112 84 L0 84 Z" fill="#3d3d3d" />
-      </Svg>
+      {/* Stepped warm sunset sky */}
+      <View style={[styles.skyBand, { top: Math.round(22 * s), backgroundColor: '#ffc24d' }]} />
+      <View style={[styles.skyBand, { top: Math.round(39 * s), backgroundColor: COLORS.sunshine }]} />
+      <View style={[styles.skyBand, { top: Math.round(54 * s), backgroundColor: '#ff9624' }]} />
+
+      {/* Golden sun disc + soft layered halo rings */}
+      <View
+        style={[
+          styles.sunCircle,
+          {
+            width: Math.round(44 * s),
+            height: Math.round(44 * s),
+            left: Math.round(52 * s),
+            top: Math.round(11 * s),
+            backgroundColor: 'rgba(255, 240, 194, 0.28)',
+          },
+        ]}
+      />
+      <View
+        style={[
+          styles.sunCircle,
+          {
+            width: Math.round(32 * s),
+            height: Math.round(32 * s),
+            left: Math.round(58 * s),
+            top: Math.round(17 * s),
+            backgroundColor: 'rgba(255, 232, 162, 0.48)',
+          },
+        ]}
+      />
+      <View
+        style={[
+          styles.sunCircle,
+          {
+            width: Math.round(24 * s),
+            height: Math.round(24 * s),
+            left: Math.round(62 * s),
+            top: Math.round(21 * s),
+            backgroundColor: '#ffe599',
+          },
+        ]}
+      />
+
+      {/* Far amber horizon ridge */}
+      <View
+        style={[
+          styles.hill,
+          {
+            width: Math.round(82 * s),
+            height: Math.round(64 * s),
+            borderRadius: Math.round(41 * s),
+            left: Math.round(-16 * s),
+            bottom: Math.round(-26 * s),
+            backgroundColor: '#ffa110',
+          },
+        ]}
+      />
+      <View
+        style={[
+          styles.hill,
+          {
+            width: Math.round(84 * s),
+            height: Math.round(62 * s),
+            borderRadius: Math.round(42 * s),
+            right: Math.round(-18 * s),
+            bottom: Math.round(-25 * s),
+            backgroundColor: '#f58c0c',
+          },
+        ]}
+      />
+
+      {/* Mid terracotta horizon hills with subtle sunlit ridge crest */}
+      <View
+        style={[
+          styles.hill,
+          styles.hillCrest,
+          {
+            width: Math.round(78 * s),
+            height: Math.round(52 * s),
+            borderRadius: Math.round(39 * s),
+            left: Math.round(-14 * s),
+            bottom: Math.round(-25 * s),
+            backgroundColor: COLORS.primaryDeep,
+          },
+        ]}
+      />
+      <View
+        style={[
+          styles.hill,
+          styles.hillCrest,
+          {
+            width: Math.round(86 * s),
+            height: Math.round(54 * s),
+            borderRadius: Math.round(43 * s),
+            right: Math.round(-22 * s),
+            bottom: Math.round(-26 * s),
+            backgroundColor: '#d9480f',
+          },
+        ]}
+      />
+
+      {/* Foreground charcoal ridge silhouette */}
+      <View
+        style={[
+          styles.hill,
+          {
+            width: Math.round(76 * s),
+            height: Math.round(32 * s),
+            borderRadius: Math.round(38 * s),
+            left: Math.round(-14 * s),
+            bottom: Math.round(-18 * s),
+            backgroundColor: '#3d3d3d',
+          },
+        ]}
+      />
+      <View
+        style={[
+          styles.hill,
+          {
+            width: Math.round(78 * s),
+            height: Math.round(30 * s),
+            borderRadius: Math.round(39 * s),
+            right: Math.round(-14 * s),
+            bottom: Math.round(-17 * s),
+            backgroundColor: '#2c2c2c',
+          },
+        ]}
+      />
+
+      <View style={styles.sunsetFrame} />
     </View>
   );
-}
+});
 
-export default function HomeScreen({ navigate }) {
-  const { state, currentUser, t } = useApp();
-  const { width, fontScale } = useWindowDimensions();
-  const narrow = width / fontScale < 360;
-  const today = todayISO();
+const HomeSectionHeader = memo(function HomeSectionHeader({ title, topGap, wide }) {
+  return (
+    <View style={[styles.listSectionHeader, topGap && (wide ? styles.listSectionGapWide : styles.listSectionGap)]}>
+      <Text style={styles.sectionTitle} accessibilityRole="header">{title}</Text>
+    </View>
+  );
+});
 
-  // Published, not finished. Never fall back to a past Vihar.
-  const published = state.vihars.filter((v) => v.approvalStatus === 'approved' && !isPast(v, today));
-  const active = published.filter(v => v.status === 'active').sort(byStartDate);
-  const activeVihar = active[0];
-  const upcoming = published
-    .filter((v) => v.status !== 'active')
-    .sort(byStartDate);
-  const featured = activeVihar || upcoming[0] || null;
-  const moreUpcoming = upcoming.filter((v) => v.id !== featured?.id);
-
-  const location = [currentUser?.city, currentUser?.state].filter(Boolean).join(', ');
+const HomeViharRow = memo(function HomeViharRow({ vihar, joined, todayRec, onOpenVihar }) {
+  const handlePress = useCallback(() => {
+    onOpenVihar(vihar.id);
+  }, [onOpenVihar, vihar.id]);
 
   return (
-    <Page title="Vihar Hub">
-      <View style={styles.greeting}>
-        <View style={styles.greetingText}>
-          <Text style={styles.jaiJinendra} accessibilityRole="header">{t('jai_jinendra')}</Text>
-          {!!currentUser?.name && <Text style={styles.name}>{currentUser.name}</Text>}
-          {!!location && <Text style={styles.location}>{location}</Text>}
+    <View style={styles.listRow}>
+      <RouteCard vihar={vihar} joined={joined} todayRec={todayRec} onPress={handlePress} />
+    </View>
+  );
+});
+
+export default function HomeScreen({ navigate }) {
+  const { t } = useI18n();
+  const { currentUser } = useAuth();
+  const { indexes } = useAppData();
+  const { width, fontScale } = useWindowDimensions();
+  const narrow = width / fontScale < 360;
+  const narrowPad = width < 340;
+  const wide = width >= 600;
+  const today = todayISO();
+  const userId = currentUser?.id;
+
+  const approvedVihars = indexes?.approvedVihars || EMPTY_LIST;
+
+  // Published, not finished. Never fall back to a past Vihar.
+  const { active, upcoming, featured, moreActive, moreUpcoming } = useMemo(() => {
+    const act = [];
+    const upc = [];
+    for (let i = 0; i < approvedVihars.length; i++) {
+      const v = approvedVihars[i];
+      if (isPast(v, today)) continue;
+      if (v.status === 'active') act.push(v);
+      else upc.push(v);
+    }
+    act.sort(byStartDate);
+    upc.sort(byStartDate);
+    const feat = act[0] || upc[0] || null;
+    const moreAct = act.length > 1 ? act.slice(1) : EMPTY_LIST;
+    const moreUpc = feat ? upc.filter((v) => v.id !== feat.id) : upc;
+    return {
+      active: act,
+      upcoming: upc,
+      featured: feat,
+      moreActive: moreAct,
+      moreUpcoming: moreUpc,
+    };
+  }, [approvedVihars, today]);
+
+  const activeVihar = active[0];
+  const location = useMemo(
+    () => [currentUser?.city, currentUser?.state].filter(Boolean).join(', '),
+    [currentUser?.city, currentUser?.state],
+  );
+
+  const onOpenVihar = useCallback((viharId) => {
+    navigate('viharDetail', { viharId });
+  }, [navigate]);
+
+  const onOpenAttendance = useCallback(() => {
+    navigate('attendance');
+  }, [navigate]);
+
+  const onOpenHistory = useCallback(() => {
+    navigate('history');
+  }, [navigate]);
+
+  const onOpenFeatured = useCallback(() => {
+    if (featured) onOpenVihar(featured.id);
+  }, [featured, onOpenVihar]);
+
+  const featuredJoined = !!(featured && userId && indexes?.registeredKeys?.has(`${featured.id}:${userId}`));
+  const featuredTodayRec = featured && userId
+    ? indexes?.attByViharUserDate?.get(`${featured.id}:${userId}:${today}`)
+    : undefined;
+
+  const listItems = useMemo(() => {
+    const items = [];
+    const registeredKeys = indexes?.registeredKeys;
+    const attByViharUserDate = indexes?.attByViharUserDate;
+
+    for (let i = 0; i < moreActive.length; i++) {
+      const v = moreActive[i];
+      items.push({
+        type: 'vihar',
+        key: 'active:' + v.id,
+        vihar: v,
+        joined: !!(userId && registeredKeys?.has(`${v.id}:${userId}`)),
+        todayRec: userId ? attByViharUserDate?.get(`${v.id}:${userId}:${today}`) : undefined,
+      });
+    }
+
+    if (moreUpcoming.length > 0) {
+      items.push({
+        type: 'sectionHeader',
+        key: 'header:upcoming',
+        title: t('home_upcoming_vihar'),
+        topGap: moreActive.length > 0,
+      });
+      for (let i = 0; i < moreUpcoming.length; i++) {
+        const v = moreUpcoming[i];
+        items.push({
+          type: 'vihar',
+          key: 'upcoming:' + v.id,
+          vihar: v,
+          joined: !!(userId && registeredKeys?.has(`${v.id}:${userId}`)),
+          todayRec: userId ? attByViharUserDate?.get(`${v.id}:${userId}:${today}`) : undefined,
+        });
+      }
+    }
+
+    return items;
+  }, [moreActive, moreUpcoming, indexes?.registeredKeys, indexes?.attByViharUserDate, userId, today, t]);
+
+  const listContentStyle = useMemo(
+    () => [styles.listContent, { paddingHorizontal: narrowPad ? 14 : wide ? 28 : 18 }],
+    [narrowPad, wide],
+  );
+
+  const listHeader = useMemo(() => {
+    const headerGap = wide ? 22 : 18;
+    const bottomSpace = listItems.length > 0 ? (moreActive.length > 0 ? 12 : headerGap) : 0;
+
+    return (
+      <View style={[styles.headerContent, { gap: headerGap, paddingBottom: bottomSpace }]}>
+        <View style={styles.greeting}>
+          <View style={styles.greetingText}>
+            <Text style={styles.jaiJinendra} accessibilityRole="header">{t('jai_jinendra')}</Text>
+            {!!currentUser?.name && <Text style={styles.name}>{currentUser.name}</Text>}
+            {!!location && <Text style={styles.location}>{location}</Text>}
+          </View>
+          {!narrow && <SunsetScene compact={narrowPad} />}
         </View>
-        {!narrow && <SunsetScene />}
-      </View>
 
-      <View style={{ flexDirection: narrow ? 'column' : 'row', gap: 10 }}>
-        {['attendance', 'history'].map((key, i) => (
-          <Pressable key={key} accessibilityRole="button" onPress={() => navigate(key)}
-            style={({ pressed }) => [styles.shortcut, pressed && { backgroundColor: COLORS.creamDeep }]}>
-            <Ionicons name={i ? 'time-outline' : 'checkmark-circle-outline'} size={23} color={COLORS.primaryDeep} />
-            <Text style={styles.shortcutLabel}>{t('link_' + key)}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      {featured ? (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle} accessibilityRole="header">
-            {activeVihar ? t('home_active_vihar') : t('home_next_vihar')}
-          </Text>
-          <RouteCard
-            vihar={featured}
-            onPress={() => navigate('viharDetail', { viharId: featured.id })}
-            featured
-          />
-          {active.slice(1).map(v => (
-            <RouteCard key={v.id} vihar={v} onPress={() => navigate('viharDetail', { viharId: v.id })} />
-          ))}
+        <View style={[styles.shortcutsRow, narrow && styles.shortcutsCol]}>
+          <View style={!narrow && styles.shortcutSlot}>
+            <AnimatedPressable
+              accessibilityRole="button"
+              pressScale={0.97}
+              haptic="light"
+              onPress={onOpenAttendance}
+              style={shortcutPressStyle}
+            >
+              <Ionicons accessible={false} name="checkmark-circle-outline" size={23} color={COLORS.primaryDeep} />
+              <Text style={styles.shortcutLabel}>{t('link_attendance')}</Text>
+            </AnimatedPressable>
+          </View>
+          <View style={!narrow && styles.shortcutSlot}>
+            <AnimatedPressable
+              accessibilityRole="button"
+              pressScale={0.97}
+              haptic="light"
+              onPress={onOpenHistory}
+              style={shortcutPressStyle}
+            >
+              <Ionicons accessible={false} name="time-outline" size={23} color={COLORS.primaryDeep} />
+              <Text style={styles.shortcutLabel}>{t('link_history')}</Text>
+            </AnimatedPressable>
+          </View>
         </View>
-      ) : null}
 
-      {moreUpcoming.length > 0 && (
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle} accessibilityRole="header">{t('home_upcoming_vihar')}</Text>
-          {moreUpcoming.map((v) => (
+        {featured ? (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle} accessibilityRole="header">
+              {activeVihar ? t('home_active_vihar') : t('home_next_vihar')}
+            </Text>
             <RouteCard
-              key={v.id}
-              vihar={v}
-              onPress={() => navigate('viharDetail', { viharId: v.id })}
+              vihar={featured}
+              joined={featuredJoined}
+              todayRec={featuredTodayRec}
+              onPress={onOpenFeatured}
+              featured
             />
-          ))}
-        </View>
-      )}
+          </View>
+        ) : (
+          <Text style={styles.location}>{t('home_empty_title')}</Text>
+        )}
+      </View>
+    );
+  }, [
+    wide,
+    listItems.length,
+    moreActive.length,
+    t,
+    currentUser?.name,
+    location,
+    narrow,
+    narrowPad,
+    onOpenAttendance,
+    onOpenHistory,
+    featured,
+    activeVihar,
+    featuredJoined,
+    featuredTodayRec,
+    onOpenFeatured,
+  ]);
 
-      {!featured && <Text style={styles.location}>{t('home_empty_title')}</Text>}
-    </Page>
+  const renderItem = useCallback(({ item }) => {
+    if (item.type === 'sectionHeader') {
+      return <HomeSectionHeader title={item.title} topGap={item.topGap} wide={wide} />;
+    }
+    return (
+      <HomeViharRow
+        vihar={item.vihar}
+        joined={item.joined}
+        todayRec={item.todayRec}
+        onOpenVihar={onOpenVihar}
+      />
+    );
+  }, [onOpenVihar, wide]);
+
+  return (
+    <ListPage title="Vihar Hub" padded={false}>
+      <FlashList
+        data={listItems}
+        renderItem={renderItem}
+        keyExtractor={keyExtractor}
+        getItemType={getItemType}
+        ListHeaderComponent={listHeader}
+        contentContainerStyle={listContentStyle}
+        keyboardShouldPersistTaps="handled"
+      />
+    </ListPage>
   );
 }
 
 const styles = StyleSheet.create({
+  listContent: {
+    paddingTop: 18,
+    paddingBottom: 36,
+  },
+  headerContent: {
+    width: '100%',
+  },
   greeting: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -157,12 +434,38 @@ const styles = StyleSheet.create({
   },
   name: { fontFamily: FONTS.display, fontSize: 30, lineHeight: 37, color: COLORS.ink },
   location: { fontFamily: FONTS.regular, fontSize: 16, lineHeight: 24, color: COLORS.muted },
+
   sunset: {
     width: 112,
     height: 84,
     borderRadius: 12,
     overflow: 'hidden',
     flexShrink: 0,
+    backgroundColor: '#ffd06a',
+    position: 'relative',
+  },
+  skyBand: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+  },
+  sunCircle: {
+    position: 'absolute',
+    borderRadius: 999,
+  },
+  hill: {
+    position: 'absolute',
+  },
+  hillCrest: {
+    borderTopWidth: 1.5,
+    borderTopColor: 'rgba(255, 250, 235, 0.45)',
+  },
+  sunsetFrame: {
+    ...StyleSheet.absoluteFillObject,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(204, 58, 5, 0.14)',
   },
 
   section: { gap: 12 },
@@ -173,7 +476,47 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
     color: COLORS.ink,
   },
+  listSectionHeader: {
+    paddingBottom: 12,
+  },
+  listSectionGap: {
+    paddingTop: 6,
+  },
+  listSectionGapWide: {
+    paddingTop: 10,
+  },
+  listRow: {
+    paddingBottom: 12,
+  },
 
-  shortcut: { flexGrow: 1, flexBasis: 'auto', minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, backgroundColor: COLORS.card, borderColor: COLORS.border, borderWidth: 1, borderRadius: 12, flexShrink: 1 },
+  shortcutsRow: {
+    flexDirection: 'row',
+    alignItems: 'stretch',
+    gap: 10,
+  },
+  shortcutsCol: {
+    flexDirection: 'column',
+  },
+  shortcutSlot: {
+    flexGrow: 1,
+    flexBasis: 'auto',
+    flexShrink: 1,
+  },
+  shortcut: {
+    flexGrow: 1,
+    minHeight: 56,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    padding: 12,
+    backgroundColor: COLORS.card,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 12,
+    flexShrink: 1,
+  },
+  shortcutPressed: {
+    backgroundColor: COLORS.creamDeep,
+  },
   shortcutLabel: { flexShrink: 1, fontFamily: FONTS.medium, fontSize: 16, color: COLORS.ink },
 });

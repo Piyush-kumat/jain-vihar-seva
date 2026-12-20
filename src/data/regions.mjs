@@ -7,3 +7,5 @@ export const regions = [
   'Puducherry', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana',
   'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
 ];
+
+export const regionSet = new Set(regions);

@@ -3,20 +3,22 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Keyboard,
   Modal,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   TextInput,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import * as Haptics from 'expo-haptics';
+import { useReducedMotion } from 'react-native-reanimated';
 import { WebView } from 'react-native-webview';
 import { COLORS, FONTS } from '../theme';
-import { useApp } from '../store/AppContext';
+import { useAuth, useI18n } from '../store/AppContext';
 import { Field, PrimaryButton, SecondaryButton } from './ui';
 import {
   isValidPoint,
@@ -39,10 +41,100 @@ const INDIA_ZOOM = 5;
 const BIAS_ZOOM = 13;
 const PINNED_ZOOM = 16;
 
+const HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 };
+const HIT_SLOP_COMPACT = { top: 4, bottom: 4, left: 4, right: 4 };
+const WEBVIEW_ORIGIN_WHITELIST = ['*'];
+const SAFE_AREA_EDGES = ['top', 'bottom'];
+const IFRAME_STYLE = { border: 0, width: '100%', height: '100%', display: 'block' };
+const PREVIEW_IFRAME_STYLE = {
+  border: 0,
+  width: '100%',
+  height: '100%',
+  display: 'block',
+  pointerEvents: 'none',
+};
+const MAPS_BTN_STYLE = { marginTop: 10 };
+
 const LEAFLET_CSS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
 const LEAFLET_CSS_SRI = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
 const LEAFLET_JS = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
 const LEAFLET_JS_SRI = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
+
+function hapticSelection() {
+  if (Platform.OS === 'web') return;
+  try {
+    Promise.resolve(Haptics.selectionAsync()).catch(() => {});
+  } catch { /* unsupported platform */ }
+}
+
+function hapticImpactLight() {
+  if (Platform.OS === 'web') return;
+  try {
+    Promise.resolve(Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light)).catch(() => {});
+  } catch { /* unsupported platform */ }
+}
+
+const placeKeyExtractor = (place, idx) => `${place.lat},${place.lng},${idx}`;
+
+const PlaceSuggestionRow = React.memo(function PlaceSuggestionRow({
+  place,
+  showDivider,
+  iconSize = 20,
+  onSelect,
+}) {
+  const handlePress = useCallback(() => {
+    onSelect(place);
+  }, [onSelect, place]);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={place.fullLabel}
+      onPress={handlePress}
+      style={({ pressed }) => [
+        s.suggestionRow,
+        showDivider && s.suggestionDivider,
+        pressed && s.suggestionPressed,
+      ]}
+    >
+      <Ionicons
+        accessible={false}
+        name="location-outline"
+        size={iconSize}
+        color={COLORS.primaryDeep}
+        style={s.suggestionIcon}
+      />
+      <View style={s.suggestionTextWrap}>
+        <Text style={s.suggestionTitle}>{place.title}</Text>
+        {!!place.subtitle && (
+          <Text style={s.suggestionSub}>{place.subtitle}</Text>
+        )}
+      </View>
+    </Pressable>
+  );
+});
+
+function computePickerStartState(initialPoint, biasPoint, initialLabel) {
+  const hasInitial = isValidPoint(initialPoint);
+  const hasBias = !hasInitial && isValidPoint(biasPoint);
+  const startCenter = hasInitial
+    ? [Number(initialPoint[0]), Number(initialPoint[1])]
+    : hasBias
+      ? [Number(biasPoint[0]), Number(biasPoint[1])]
+      : INDIA_CENTER;
+  const startZoom = hasInitial ? PINNED_ZOOM : hasBias ? BIAS_ZOOM : INDIA_ZOOM;
+  const trimmedLabel = typeof initialLabel === 'string' ? initialLabel.trim() : '';
+  const hasCleanInitialLabel = hasInitial && isCleanHumanLabel(trimmedLabel);
+  const prefillSearch = !hasInitial && trimmedLabel.length >= 2 && !parseDirectLocationInput(trimmedLabel);
+  return {
+    hasInitial,
+    startCenter,
+    startZoom,
+    trimmedLabel,
+    hasCleanInitialLabel,
+    prefillSearch,
+  };
+}
 
 // Serialize values safely for inline <script> blocks (escape "<" so embedded
 // strings can never break out of the script tag).
@@ -406,7 +498,7 @@ function buildPinPickerHtml(initialCenter, initialZoom) {
 </html>`;
 }
 
-export function GoogleMapsButton({
+export const GoogleMapsButton = React.memo(function GoogleMapsButton({
   vihar,
   pins,
   from,
@@ -417,7 +509,7 @@ export function GoogleMapsButton({
   compact = false,
   style,
 }) {
-  const { t } = useApp();
+  const { t } = useI18n();
   const [opening, setOpening] = useState(false);
   const openingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -461,6 +553,7 @@ export function GoogleMapsButton({
   async function handlePress(event) {
     event?.stopPropagation?.();
     if (openingRef.current) return;
+    hapticImpactLight();
     openingRef.current = true;
     setOpening(true);
     try {
@@ -491,7 +584,7 @@ export function GoogleMapsButton({
         accessibilityState={{ disabled: opening, busy: opening }}
         disabled={opening}
         onPress={handlePress}
-        hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+        hitSlop={HIT_SLOP_COMPACT}
         style={({ pressed }) => [
           s.compactMapsBtn,
           opening && s.compactMapsBtnDisabled,
@@ -519,38 +612,81 @@ export function GoogleMapsButton({
       accessibilityLabel={accessibilityLabel}
       disabled={opening}
       onPress={handlePress}
-      style={[{ marginTop: 10 }, style]}
+      style={[MAPS_BTN_STYLE, style]}
     />
   );
-}
+});
 
-function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLabel, onSelect, onClose }) {
-  const { t, apiBase, authHeaders } = useApp();
+export const MapPinPickerModal = React.memo(function MapPinPickerModal({
+  visible,
+  initialPoint,
+  biasPoint = null,
+  initialLabel,
+  onSelect,
+  onClose,
+}) {
+  const { t } = useI18n();
+  const { apiBase, authHeaders } = useAuth();
+  const reduced = useReducedMotion();
   const apiRef = useRef({ apiBase, authHeaders });
   apiRef.current = { apiBase, authHeaders };
 
   const webViewRef = useRef(null);
   const iframeRef = useRef(null);
   const lastModalPickedRef = useRef('');
-  const wasOpenRef = useRef(false);
+  const wasOpenRef = useRef(Boolean(visible));
   const mountedRef = useRef(true);
   const mapReadyRef = useRef(false);
   const pendingFlyRef = useRef(null);
   const modalLinkOpRef = useRef(0);
   const modalLinkControllerRef = useRef(null);
 
+  const initialStateRef = useRef(undefined);
+  if (initialStateRef.current === undefined) {
+    initialStateRef.current = visible
+      ? computePickerStartState(initialPoint, biasPoint, initialLabel)
+      : null;
+  }
+
   const [sessionId, setSessionId] = useState(0);
-  const [mapOrigin, setMapOrigin] = useState({ center: INDIA_CENTER, zoom: INDIA_ZOOM });
-  const [center, setCenter] = useState(INDIA_CENTER);
-  const centerRef = useRef(INDIA_CENTER);
+  const [mapOrigin, setMapOrigin] = useState(() => {
+    const st = initialStateRef.current;
+    return st ? { center: st.startCenter, zoom: st.startZoom } : { center: INDIA_CENTER, zoom: INDIA_ZOOM };
+  });
+  const [center, setCenter] = useState(() => initialStateRef.current?.startCenter || INDIA_CENTER);
+  const centerRef = useRef(center);
   centerRef.current = center;
-  const [pickedPlace, setPickedPlace] = useState(null);
-  const [reversing, setReversing] = useState(false);
-  const [reverseTarget, setReverseTarget] = useState(null);
+  const [pickedPlace, setPickedPlace] = useState(() => {
+    const st = initialStateRef.current;
+    if (st && st.hasCleanInitialLabel) {
+      return {
+        title: st.trimmedLabel,
+        subtitle: '',
+        fullLabel: st.trimmedLabel,
+        lat: st.startCenter[0],
+        lng: st.startCenter[1],
+      };
+    }
+    return null;
+  });
+  const [reversing, setReversing] = useState(() => {
+    const st = initialStateRef.current;
+    return Boolean(st && st.hasInitial && !st.hasCleanInitialLabel);
+  });
+  const [reverseTarget, setReverseTarget] = useState(() => {
+    const st = initialStateRef.current;
+    if (st && st.hasInitial && !st.hasCleanInitialLabel) {
+      return { lat: st.startCenter[0], lng: st.startCenter[1], seq: 1 };
+    }
+    return null;
+  });
   const [mapFailed, setMapFailed] = useState(false);
 
-  const [modalQuery, setModalQuery] = useState('');
-  const [modalOpen, setModalOpen] = useState(false);
+  const [modalQuery, setModalQuery] = useState(() => {
+    const st = initialStateRef.current;
+    return st && st.prefillSearch ? st.trimmedLabel : '';
+  });
+  const [modalOpen, setModalOpen] = useState(() => Boolean(initialStateRef.current?.prefillSearch));
   const [modalSearching, setModalSearching] = useState(false);
   const [modalResults, setModalResults] = useState([]);
   const [modalSearchError, setModalSearchError] = useState(false);
@@ -585,19 +721,11 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
       cancelModalLinkOp();
       mapReadyRef.current = false;
       pendingFlyRef.current = null;
-      const hasInitial = isValidPoint(initialPoint);
-      const hasBias = !hasInitial && isValidPoint(biasPoint);
-      const startCenter = hasInitial
-        ? [Number(initialPoint[0]), Number(initialPoint[1])]
-        : hasBias
-          ? [Number(biasPoint[0]), Number(biasPoint[1])]
-          : INDIA_CENTER;
-      const startZoom = hasInitial ? PINNED_ZOOM : hasBias ? BIAS_ZOOM : INDIA_ZOOM;
-      const trimmedLabel = typeof initialLabel === 'string' ? initialLabel.trim() : '';
+      const st = computePickerStartState(initialPoint, biasPoint, initialLabel);
 
       setSessionId(n => n + 1);
-      setMapOrigin({ center: startCenter, zoom: startZoom });
-      setCenter(startCenter);
+      setMapOrigin({ center: st.startCenter, zoom: st.startZoom });
+      setCenter(st.startCenter);
       setMapFailed(false);
       setModalResults([]);
       setModalSearchError(false);
@@ -605,17 +733,17 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
       setModalResolvingLink(false);
       setModalLinkError(false);
 
-      if (hasInitial) {
+      if (st.hasInitial) {
         setModalQuery('');
         lastModalPickedRef.current = '';
         setModalOpen(false);
-        if (isCleanHumanLabel(trimmedLabel)) {
+        if (st.hasCleanInitialLabel) {
           setPickedPlace({
-            title: trimmedLabel,
+            title: st.trimmedLabel,
             subtitle: '',
-            fullLabel: trimmedLabel,
-            lat: startCenter[0],
-            lng: startCenter[1],
+            fullLabel: st.trimmedLabel,
+            lat: st.startCenter[0],
+            lng: st.startCenter[1],
           });
           setReversing(false);
           setReverseTarget(null);
@@ -623,8 +751,8 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
           setPickedPlace(null);
           setReversing(true);
           setReverseTarget(prev => ({
-            lat: startCenter[0],
-            lng: startCenter[1],
+            lat: st.startCenter[0],
+            lng: st.startCenter[1],
             seq: (prev?.seq || 0) + 1,
           }));
         }
@@ -634,8 +762,8 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
         setReverseTarget(null);
         // If user typed a place name before opening the picker, pre-fill search
         // so they can jump right there in one tap.
-        if (trimmedLabel.length >= 2 && !parseDirectLocationInput(trimmedLabel)) {
-          setModalQuery(trimmedLabel);
+        if (st.prefillSearch) {
+          setModalQuery(st.trimmedLabel);
           lastModalPickedRef.current = '';
           setModalOpen(true);
         } else {
@@ -660,6 +788,11 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
   const pickerHtml = useMemo(
     () => (visible ? buildPinPickerHtml(mapOrigin.center, mapOrigin.zoom) : ''),
     [visible, mapOrigin, sessionId],
+  );
+
+  const pickerWebViewSource = useMemo(
+    () => ({ html: pickerHtml, baseUrl: MAP_BASE_URL }),
+    [pickerHtml],
   );
 
   const dispatchFlyTo = useCallback((lat, lng, zoom = PINNED_ZOOM) => {
@@ -702,6 +835,7 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
     if (payload.type === 'move' && isValidPoint([payload.lat, payload.lng])) {
       setCenter([payload.lat, payload.lng]);
       if (!payload.programmatic) {
+        hapticSelection();
         cancelModalLinkOp();
         setModalResolvingLink(false);
         setModalLinkError(false);
@@ -718,6 +852,33 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
       }
     }
   }, [cancelModalLinkOp, dispatchFlyTo]);
+
+  const handlePickerShouldStartLoad = useCallback(
+    req => !req?.url || req.url === MAP_BASE_URL || req.url.startsWith('about:blank'),
+    [],
+  );
+
+  const handlePickerWebViewError = useCallback(() => {
+    setMapFailed(true);
+  }, []);
+
+  const handlePickerRenderProcessGone = useCallback(() => {
+    setMapFailed(true);
+  }, []);
+
+  const handlePickerHttpError = useCallback(e => {
+    const status = e?.nativeEvent?.statusCode || 0;
+    const url = String(e?.nativeEvent?.url || '');
+    if (status >= 400 && (url.includes('unpkg.com/leaflet') || url === MAP_BASE_URL)) {
+      setMapFailed(true);
+    }
+  }, []);
+
+  const handlePickerWebViewMessage = useCallback(e => {
+    try {
+      handleMapPayload(JSON.parse(e?.nativeEvent?.data));
+    } catch { /* ignore non-JSON messages */ }
+  }, [handleMapPayload]);
 
   // Listen for iframe postMessage events on web without introducing undeclared `window` globals.
   useEffect(() => {
@@ -938,8 +1099,9 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
     }
   }
 
-  function handleSelectModalResult(place) {
+  const handleSelectModalResult = useCallback(place => {
     if (!place || !isValidPoint([place.lat, place.lng])) return;
+    hapticSelection();
     cancelModalLinkOp();
     setModalResolvingLink(false);
     setModalLinkError(false);
@@ -953,10 +1115,23 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
     setReverseTarget(null);
     setReversing(false);
     flyMapTo(place.lat, place.lng, PINNED_ZOOM);
-  }
+  }, [cancelModalLinkOp, flyMapTo]);
+
+  const renderModalSuggestion = useCallback(
+    ({ item, index }) => (
+      <PlaceSuggestionRow
+        place={item}
+        showDivider={index > 0}
+        iconSize={20}
+        onSelect={handleSelectModalResult}
+      />
+    ),
+    [handleSelectModalResult],
+  );
 
   function handleConfirm() {
     if (!isValidPoint(center)) return;
+    hapticImpactLight();
     const coordPoint = [Number(center[0].toFixed(6)), Number(center[1].toFixed(6))];
     const labelText = (pickedPlace?.fullLabel || formatCoordPair(coordPoint)).slice(0, 100);
     onSelect(labelText, coordPoint);
@@ -968,8 +1143,8 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
     pickedPlace?.subtitle && pickedPlace.subtitle !== displayTitle ? pickedPlace.subtitle : '';
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={s.modalRoot} edges={['top', 'bottom']}>
+    <Modal visible={visible} animationType={reduced ? 'none' : 'slide'} onRequestClose={onClose}>
+      <SafeAreaView style={s.modalRoot} edges={SAFE_AREA_EDGES}>
         <View style={s.modalHeader}>
           <Text accessibilityRole="header" style={s.modalTitle}>
             {t('map_picker_title')}
@@ -978,7 +1153,7 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
             accessibilityRole="button"
             accessibilityLabel={t('cancel')}
             onPress={onClose}
-            hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+            hitSlop={HIT_SLOP}
             style={({ pressed }) => [s.modalCloseBtn, pressed && s.pressed]}
           >
             <Ionicons accessible={false} name="close" size={26} color={COLORS.ink} />
@@ -1023,7 +1198,7 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
                   setModalResults([]);
                   setModalSearchError(false);
                 }}
-                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                hitSlop={HIT_SLOP}
                 style={s.modalClearBtn}
               >
                 <Ionicons accessible={false} name="close-circle" size={20} color={COLORS.muted} />
@@ -1073,34 +1248,22 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
               srcDoc={pickerHtml}
               title={t('map_picker_title')}
               sandbox="allow-scripts allow-same-origin"
-              style={{ border: 0, width: '100%', height: '100%', display: 'block' }}
+              style={IFRAME_STYLE}
             />
           ) : (
             <WebView
               key={sessionId}
               ref={webViewRef}
-              originWhitelist={['*']}
+              originWhitelist={WEBVIEW_ORIGIN_WHITELIST}
               javaScriptEnabled
               domStorageEnabled
-              source={{ html: pickerHtml, baseUrl: MAP_BASE_URL }}
+              source={pickerWebViewSource}
               applicationNameForUserAgent="ViharHub/1.4"
-              onShouldStartLoadWithRequest={req =>
-                !req?.url || req.url === MAP_BASE_URL || req.url.startsWith('about:blank')
-              }
-              onError={() => setMapFailed(true)}
-              onRenderProcessGone={() => setMapFailed(true)}
-              onHttpError={e => {
-                const status = e?.nativeEvent?.statusCode || 0;
-                const url = String(e?.nativeEvent?.url || '');
-                if (status >= 400 && (url.includes('unpkg.com/leaflet') || url === MAP_BASE_URL)) {
-                  setMapFailed(true);
-                }
-              }}
-              onMessage={e => {
-                try {
-                  handleMapPayload(JSON.parse(e?.nativeEvent?.data));
-                } catch { /* ignore non-JSON messages */ }
-              }}
+              onShouldStartLoadWithRequest={handlePickerShouldStartLoad}
+              onError={handlePickerWebViewError}
+              onRenderProcessGone={handlePickerRenderProcessGone}
+              onHttpError={handlePickerHttpError}
+              onMessage={handlePickerWebViewMessage}
               style={s.flex1}
             />
           )}
@@ -1114,38 +1277,13 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
                     <Text style={s.statusText}>{t('searching_places')}</Text>
                   </View>
                 ) : modalResults.length > 0 ? (
-                  <ScrollView
+                  <FlatList
+                    data={modalResults}
+                    keyExtractor={placeKeyExtractor}
+                    renderItem={renderModalSuggestion}
                     keyboardShouldPersistTaps="handled"
                     style={s.modalSuggestionsList}
-                  >
-                    {modalResults.map((place, idx) => (
-                      <Pressable
-                        key={`${place.lat},${place.lng},${idx}`}
-                        accessibilityRole="button"
-                        accessibilityLabel={place.fullLabel}
-                        onPress={() => handleSelectModalResult(place)}
-                        style={({ pressed }) => [
-                          s.suggestionRow,
-                          idx > 0 && s.suggestionDivider,
-                          pressed && s.suggestionPressed,
-                        ]}
-                      >
-                        <Ionicons
-                          accessible={false}
-                          name="location-outline"
-                          size={20}
-                          color={COLORS.primaryDeep}
-                          style={s.suggestionIcon}
-                        />
-                        <View style={s.suggestionTextWrap}>
-                          <Text style={s.suggestionTitle}>{place.title}</Text>
-                          {!!place.subtitle && (
-                            <Text style={s.suggestionSub}>{place.subtitle}</Text>
-                          )}
-                        </View>
-                      </Pressable>
-                    ))}
-                  </ScrollView>
+                  />
                 ) : (
                   <View style={s.statusRow}>
                     <Ionicons accessible={false} name="alert-circle-outline" size={18} color={COLORS.muted} />
@@ -1203,10 +1341,18 @@ function MapPinPickerModal({ visible, initialPoint, biasPoint = null, initialLab
       </SafeAreaView>
     </Modal>
   );
-}
+});
 
-export function PlaceField({ label, value = '', point = null, biasPoint = null, onChange, placeholder }) {
-  const { t, apiBase, authHeaders } = useApp();
+export const PlaceField = React.memo(function PlaceField({
+  label,
+  value = '',
+  point = null,
+  biasPoint = null,
+  onChange,
+  placeholder,
+}) {
+  const { t } = useI18n();
+  const { apiBase, authHeaders } = useAuth();
   const textValue = typeof value === 'string' ? value : String(value ?? '');
   const query = textValue.trim();
   const pinned = isValidPoint(point);
@@ -1454,6 +1600,7 @@ export function PlaceField({ label, value = '', point = null, biasPoint = null, 
   }
 
   function handleClearPin() {
+    hapticSelection();
     cancelDirectOp();
     pinnedBaselineRef.current = '';
     lastPinnedLabelRef.current = '';
@@ -1473,7 +1620,44 @@ export function PlaceField({ label, value = '', point = null, biasPoint = null, 
     setPickerOpen(true);
   }
 
+  const handleSelectSuggestion = useCallback(place => {
+    hapticSelection();
+    commitPin(place.fullLabel || place.title, [
+      Number(place.lat.toFixed(6)),
+      Number(place.lng.toFixed(6)),
+    ]);
+  }, [commitPin]);
+
+  const handlePickerSelect = useCallback((chosenLabel, coords) => {
+    setPickerOpen(false);
+    cancelDirectOp();
+    commitPin(chosenLabel, coords);
+    // If the user confirmed immediately before reverse-geocoding finished,
+    // silently upgrade the raw-coordinate label once reverseGeocode answers.
+    if (!isCleanHumanLabel(chosenLabel)) {
+      const opId = directOpRef.current;
+      const controller = new AbortController();
+      directControllerRef.current = controller;
+      reverseGeocode(coords[0], coords[1], getApiOpts({ signal: controller.signal }))
+        .then(place => {
+          if (!mountedRef.current || opId !== directOpRef.current || controller.signal.aborted) return;
+          if (place?.fullLabel && place.source !== 'coords') {
+            const refined = place.fullLabel.trim().slice(0, 100);
+            pinnedBaselineRef.current = refined;
+            lastPinnedLabelRef.current = refined;
+            onChangeRef.current?.(refined, coords, { pinned: true });
+          }
+        })
+        .catch(() => { /* keep pinned coordinates label */ });
+    }
+  }, [cancelDirectOp, commitPin, getApiOpts]);
+
+  const handlePickerClose = useCallback(() => {
+    setPickerOpen(false);
+  }, []);
+
   async function handleFindInGoogleMaps() {
+    hapticImpactLight();
     try {
       const searchText = query;
       const url = buildGoogleMapsSearchUrl(searchText);
@@ -1527,36 +1711,13 @@ export function PlaceField({ label, value = '', point = null, biasPoint = null, 
               </View>
             ) : items.length > 0 ? (
               items.map((place, idx) => (
-                <Pressable
-                  key={`${place.lat},${place.lng},${idx}`}
-                  accessibilityRole="button"
-                  accessibilityLabel={place.fullLabel}
-                  onPress={() =>
-                    commitPin(place.fullLabel || place.title, [
-                      Number(place.lat.toFixed(6)),
-                      Number(place.lng.toFixed(6)),
-                    ])
-                  }
-                  style={({ pressed }) => [
-                    s.suggestionRow,
-                    idx > 0 && s.suggestionDivider,
-                    pressed && s.suggestionPressed,
-                  ]}
-                >
-                  <Ionicons
-                    accessible={false}
-                    name="location-outline"
-                    size={21}
-                    color={COLORS.primaryDeep}
-                    style={s.suggestionIcon}
-                  />
-                  <View style={s.suggestionTextWrap}>
-                    <Text style={s.suggestionTitle}>{place.title}</Text>
-                    {!!place.subtitle && (
-                      <Text style={s.suggestionSub}>{place.subtitle}</Text>
-                    )}
-                  </View>
-                </Pressable>
+                <PlaceSuggestionRow
+                  key={placeKeyExtractor(place, idx)}
+                  place={place}
+                  showDivider={idx > 0}
+                  iconSize={21}
+                  onSelect={handleSelectSuggestion}
+                />
               ))
             ) : (
               <View style={s.statusRow}>
@@ -1630,41 +1791,21 @@ export function PlaceField({ label, value = '', point = null, biasPoint = null, 
         )}
       </View>
 
-      <MapPinPickerModal
-        visible={pickerOpen}
-        initialPoint={pinned ? point : null}
-        biasPoint={biasPoint}
-        initialLabel={query}
-        onSelect={(chosenLabel, coords) => {
-          setPickerOpen(false);
-          cancelDirectOp();
-          commitPin(chosenLabel, coords);
-          // If the user confirmed immediately before reverse-geocoding finished,
-          // silently upgrade the raw-coordinate label once reverseGeocode answers.
-          if (!isCleanHumanLabel(chosenLabel)) {
-            const opId = directOpRef.current;
-            const controller = new AbortController();
-            directControllerRef.current = controller;
-            reverseGeocode(coords[0], coords[1], getApiOpts({ signal: controller.signal }))
-              .then(place => {
-                if (!mountedRef.current || opId !== directOpRef.current || controller.signal.aborted) return;
-                if (place?.fullLabel && place.source !== 'coords') {
-                  const refined = place.fullLabel.trim().slice(0, 100);
-                  pinnedBaselineRef.current = refined;
-                  lastPinnedLabelRef.current = refined;
-                  onChangeRef.current?.(refined, coords, { pinned: true });
-                }
-              })
-              .catch(() => { /* keep pinned coordinates label */ });
-          }
-        }}
-        onClose={() => setPickerOpen(false)}
-      />
+      {pickerOpen && (
+        <MapPinPickerModal
+          visible={pickerOpen}
+          initialPoint={pinned ? point : null}
+          biasPoint={biasPoint}
+          initialLabel={query}
+          onSelect={handlePickerSelect}
+          onClose={handlePickerClose}
+        />
+      )}
     </View>
   );
-}
+});
 
-export function RoutePreview({
+export const RoutePreview = React.memo(function RoutePreview({
   pins,
   from,
   to,
@@ -1676,7 +1817,8 @@ export function RoutePreview({
   collapsible = false,
   defaultExpanded = true,
 }) {
-  const { t, apiBase, authHeaders } = useApp();
+  const { t } = useI18n();
+  const { apiBase, authHeaders } = useAuth();
   const hasValidPins = isValidPinPair(pins);
   const pairKey = pinPairKeyOf(pins);
 
@@ -1800,6 +1942,46 @@ export function RoutePreview({
     return buildRoutePreviewHtml(pinsSnapshot, routeData.line, routeData.estimated);
   }, [isExpanded, pinsSnapshot, routeData]);
 
+  const previewWebViewSource = useMemo(
+    () => ({ html: previewHtml, baseUrl: MAP_BASE_URL }),
+    [previewHtml],
+  );
+
+  const handlePreviewShouldStartLoad = useCallback(
+    req => !req?.url || req.url === MAP_BASE_URL || req.url.startsWith('about:blank'),
+    [],
+  );
+
+  const handlePreviewWebViewError = useCallback(() => {
+    setMapViewFailed(true);
+  }, []);
+
+  const handlePreviewRenderProcessGone = useCallback(() => {
+    setMapViewFailed(true);
+  }, []);
+
+  const handlePreviewHttpError = useCallback(e => {
+    const status = e?.nativeEvent?.statusCode || 0;
+    const url = String(e?.nativeEvent?.url || '');
+    if (status >= 400 && (url.includes('unpkg.com/leaflet') || url === MAP_BASE_URL)) {
+      setMapViewFailed(true);
+    }
+  }, []);
+
+  const handlePreviewWebViewMessage = useCallback(e => {
+    const msg = e?.nativeEvent?.data;
+    if (
+      msg === 'leaflet_error' ||
+      msg === '"leaflet_error"' ||
+      msg === 'tiles_error' ||
+      msg === '"tiles_error"' ||
+      msg === 'error' ||
+      msg === '"error"'
+    ) {
+      setMapViewFailed(true);
+    }
+  }, []);
+
   // Listen for iframe error messages on web without referencing undeclared `window`.
   useEffect(() => {
     if (Platform.OS !== 'web' || !isExpanded || !previewHtml) return;
@@ -1840,7 +2022,10 @@ export function RoutePreview({
           accessibilityRole="button"
           accessibilityLabel={toggleA11y}
           accessibilityState={{ expanded: isExpanded }}
-          onPress={() => setExpanded(prev => !prev)}
+          onPress={() => {
+            hapticSelection();
+            setExpanded(prev => !prev);
+          }}
           style={({ pressed }) => [s.toggleBtn, pressed && s.pressed]}
         >
           <Ionicons
@@ -1911,51 +2096,22 @@ export function RoutePreview({
                     srcDoc={previewHtml}
                     title={mapTitle}
                     sandbox="allow-scripts allow-same-origin"
-                    style={{
-                      border: 0,
-                      width: '100%',
-                      height: '100%',
-                      display: 'block',
-                      pointerEvents: 'none',
-                    }}
+                    style={PREVIEW_IFRAME_STYLE}
                   />
                 ) : (
                   <WebView
                     key={`${pairKey}-${mapRetryKey}`}
-                    originWhitelist={['*']}
+                    originWhitelist={WEBVIEW_ORIGIN_WHITELIST}
                     javaScriptEnabled
                     domStorageEnabled
                     scrollEnabled={false}
-                    source={{ html: previewHtml, baseUrl: MAP_BASE_URL }}
+                    source={previewWebViewSource}
                     applicationNameForUserAgent="ViharHub/1.4"
-                    onShouldStartLoadWithRequest={req =>
-                      !req?.url || req.url === MAP_BASE_URL || req.url.startsWith('about:blank')
-                    }
-                    onError={() => setMapViewFailed(true)}
-                    onRenderProcessGone={() => setMapViewFailed(true)}
-                    onHttpError={e => {
-                      const status = e?.nativeEvent?.statusCode || 0;
-                      const url = String(e?.nativeEvent?.url || '');
-                      if (
-                        status >= 400 &&
-                        (url.includes('unpkg.com/leaflet') || url === MAP_BASE_URL)
-                      ) {
-                        setMapViewFailed(true);
-                      }
-                    }}
-                    onMessage={e => {
-                      const msg = e?.nativeEvent?.data;
-                      if (
-                        msg === 'leaflet_error' ||
-                        msg === '"leaflet_error"' ||
-                        msg === 'tiles_error' ||
-                        msg === '"tiles_error"' ||
-                        msg === 'error' ||
-                        msg === '"error"'
-                      ) {
-                        setMapViewFailed(true);
-                      }
-                    }}
+                    onShouldStartLoadWithRequest={handlePreviewShouldStartLoad}
+                    onError={handlePreviewWebViewError}
+                    onRenderProcessGone={handlePreviewRenderProcessGone}
+                    onHttpError={handlePreviewHttpError}
+                    onMessage={handlePreviewWebViewMessage}
                     style={s.flex1}
                   />
                 )}
@@ -1973,7 +2129,7 @@ export function RoutePreview({
       {directionsButton}
     </View>
   );
-}
+});
 
 const s = StyleSheet.create({
   flex1: { flex: 1 },

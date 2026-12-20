@@ -1,17 +1,26 @@
 import Text from './AppText';
 import React from 'react';
-import { KeyboardAvoidingView, Platform, View, Pressable, ScrollView, StyleSheet, useWindowDimensions } from 'react-native';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { COLORS, FONTS, formatDate, todayISO } from '../theme';
-import { useApp } from '../store/AppContext';
+import { useAppData, useAuth, useI18n } from '../store/AppContext';
 import { GoogleMapsButton } from './WalkingMap';
+import { AnimatedPressable } from './motion';
 
 const INK = COLORS.ink;
 const PRIMARY_DEEP = COLORS.primaryDeep;
 const MUTED = COLORS.muted;
 const GREEN = COLORS.green;
 const PENDING_INK = '#92400E';
+const BACK_HIT_SLOP = { top: 6, bottom: 6, left: 6, right: 6 };
 
 const START_SLOTS = {
   morning: { labelKey: 'slot_morning', icon: 'sunny-outline' },
@@ -19,50 +28,130 @@ const START_SLOTS = {
   evening: { labelKey: 'slot_evening', icon: 'moon-outline' },
 };
 
-export function Page({ title, right, goBack, children }) {
-  const { t } = useApp();
+export const PageHeader = React.memo(function PageHeader({ title, right, goBack }) {
+  const { t } = useI18n();
   const { width, fontScale } = useWindowDimensions();
   const stack = width / fontScale < 340 && (goBack || right);
-  // Mobile-first breakpoints (RN equivalent of media queries): narrow
-  // phones get tighter padding and fluid type, tablets get breathing room
-  // inside the same 720px content column. Font scaling still applies on
-  // top via allowFontScaling, so large-text users keep their setting.
   const narrow = width < 340;
   const wide = width >= 600;
   const titleSize = narrow ? 24 : wide ? 32 : 29;
   return (
+    <SafeAreaView edges={['top']} style={s.top}>
+      <View
+        style={[
+          s.header,
+          !!stack && s.stacked,
+          wide && s.headerWide,
+          narrow && s.headerNarrow,
+        ]}>
+        {goBack && (
+          <AnimatedPressable
+            pressScale={0.96}
+            haptic="light"
+            hitSlop={BACK_HIT_SLOP}
+            accessibilityRole="button"
+            accessibilityLabel={t('back')}
+            onPress={goBack}
+            style={s.back}>
+            <Ionicons name="chevron-back" accessible={false} size={26} color={INK} />
+            <Text style={s.backText}>{t('back')}</Text>
+          </AnimatedPressable>
+        )}
+        <Text
+          accessibilityRole="header"
+          style={[s.title, { fontSize: titleSize, lineHeight: Math.round(titleSize * 1.2) }]}>
+          {title}
+        </Text>
+        {right}
+      </View>
+    </SafeAreaView>
+  );
+});
+
+export const ListPage = React.memo(function ListPage({
+  title,
+  right,
+  goBack,
+  padded = true,
+  contentContainerStyle,
+  children,
+}) {
+  const { width } = useWindowDimensions();
+  const narrow = width < 340;
+  const wide = width >= 600;
+  return (
     <View style={s.page}>
-      <SafeAreaView edges={['top']} style={s.top}>
-        <View style={[s.header, !!stack && s.stacked, wide && s.headerWide, narrow && { paddingHorizontal: 14 }]}>
-          {goBack && (
-            <Pressable accessibilityRole="button" accessibilityLabel={t('back')} onPress={goBack} style={({ pressed }) => [s.back, pressed && s.pressed]}>
-              <Ionicons name="chevron-back" accessible={false} size={26} color={INK} />
-              <Text style={s.backText}>{t('back')}</Text>
-            </Pressable>
-          )}
-          <Text accessibilityRole="header" style={[s.title, { fontSize: titleSize, lineHeight: Math.round(titleSize * 1.2) }]}>{title}</Text>
-          {right}
+      <PageHeader title={title} right={right} goBack={goBack} />
+      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <View
+          style={[
+            s.listBody,
+            padded && { paddingHorizontal: narrow ? 14 : wide ? 28 : 18 },
+            contentContainerStyle,
+          ]}>
+          {children}
         </View>
-      </SafeAreaView>
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <ScrollView keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets
-          contentContainerStyle={[s.content, { paddingHorizontal: narrow ? 14 : wide ? 28 : 18, gap: wide ? 22 : 18 }]}>
+      </KeyboardAvoidingView>
+    </View>
+  );
+});
+
+export const Page = React.memo(function Page({
+  title,
+  right,
+  goBack,
+  scroll = true,
+  padded = true,
+  contentContainerStyle,
+  children,
+}) {
+  const { width } = useWindowDimensions();
+  const narrow = width < 340;
+  const wide = width >= 600;
+  if (!scroll) {
+    return (
+      <ListPage
+        title={title}
+        right={right}
+        goBack={goBack}
+        padded={padded}
+        contentContainerStyle={contentContainerStyle}>
+        {children}
+      </ListPage>
+    );
+  }
+  return (
+    <View style={s.page}>
+      <PageHeader title={title} right={right} goBack={goBack} />
+      <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={[
+            s.content,
+            { paddingHorizontal: narrow ? 14 : wide ? 28 : 18, gap: wide ? 22 : 18 },
+            contentContainerStyle,
+          ]}>
           {children}
         </ScrollView>
       </KeyboardAvoidingView>
     </View>
   );
-}
+});
 
-function Stop({ label, city, date, first }) {
-  const { language } = useApp();
+const Stop = React.memo(function Stop({ label, city, date, first }) {
+  const { language } = useI18n();
   return (
     <View style={s.stop}>
       <View style={s.track}>
-        {first ? <View style={s.origin} /> : <Ionicons name="location" size={24} color={PRIMARY_DEEP} accessible={false} />}
+        {first ? (
+          <View style={s.origin} />
+        ) : (
+          <Ionicons name="location" size={24} color={PRIMARY_DEEP} accessible={false} />
+        )}
         {first && <View style={s.line} />}
       </View>
-      <View style={[s.stopText, first && { paddingBottom: 16 }]}>
+      <View style={[s.stopText, first && s.stopFirst]}>
         <View style={s.row}>
           <Text style={s.label}>{label}</Text>
           <Text style={s.date}>{formatDate(date, language)}</Text>
@@ -71,18 +160,29 @@ function Stop({ label, city, date, first }) {
       </View>
     </View>
   );
-}
+});
 
-export function RouteCard({ vihar, onPress, featured }) {
-  const { state, currentUser, isRegistered, t, tp, language } = useApp();
+const RouteCardView = React.memo(function RouteCardView({
+  vihar,
+  onPress,
+  featured,
+  joined,
+  todayRec,
+}) {
+  const { t, tp, language } = useI18n();
   const today = todayISO();
   const ended = vihar.endDate && vihar.endDate < today;
   const active = !ended && vihar.status === 'active';
   const status = ended ? t('status_completed') : active ? t('status_in_progress') : t('status_upcoming');
-  const joined = isRegistered(vihar.id, currentUser.id);
-  const todayRec = state.attendance.find(a => a.viharId === vihar.id && a.userId === currentUser.id && a.date === today);
-  const todayLabel = todayRec ? t(todayRec.verified ? 'marked_present_today' : 'checkin_awaiting_short') : t('registered_word');
-  const action = ended || todayRec || (joined && !active) ? t('action_view_details') : joined ? t('action_view_checkin') : t('action_view_register');
+  const todayLabel = todayRec
+    ? t(todayRec.verified ? 'marked_present_today' : 'checkin_awaiting_short')
+    : t('registered_word');
+  const action =
+    ended || todayRec || (joined && !active)
+      ? t('action_view_details')
+      : joined
+        ? t('action_view_checkin')
+        : t('action_view_register');
   const sadhuValue = [
     String(vihar.sadhuName || '').trim(),
     vihar.sadhuCount > 0 ? tp('sadhu_count_value', vihar.sadhuCount) : '',
@@ -101,20 +201,29 @@ export function RouteCard({ vihar, onPress, featured }) {
     sadhuLine,
     sadhviLine,
     t('a11y_from', { city: vihar.startCity }), formatDate(vihar.startDate, language),
-    t('a11y_to', { city: vihar.destination }), formatDate(vihar.endDate, language), t('a11y_km', { km: vihar.distanceKm }),
-    featured && vihar.schedule, joined && todayLabel,
+    t('a11y_to', { city: vihar.destination }), formatDate(vihar.endDate, language),
+    t('a11y_km', { km: vihar.distanceKm }),
+    featured && vihar.schedule,
+    joined && todayLabel,
   ].filter(Boolean).join('. ');
+
   return (
     <View style={[s.card, featured && s.featuredCard]}>
-      <Pressable accessibilityRole="button" onPress={onPress}
+      <AnimatedPressable
+        pressScale={0.985}
+        haptic="none"
+        accessibilityRole="button"
+        onPress={onPress}
         accessibilityLabel={cardA11yLabel}
-        style={({ pressed }) => [s.cardBody, pressed && s.pressed]}>
+        style={s.cardBody}>
         <View style={s.row}>
           <View style={s.statusGroup}>
             <Text style={[
               s.status,
-              active ? { color: GREEN } : ended ? { color: MUTED } : { color: PRIMARY_DEEP },
-            ]}>{status}</Text>
+              active ? s.statusActive : ended ? s.statusEnded : s.statusPlanned,
+            ]}>
+              {status}
+            </Text>
             {!!slot && (
               <View style={s.slotPill}>
                 <Ionicons accessible={false} name={slot.icon} size={16} color={PRIMARY_DEEP} />
@@ -174,40 +283,134 @@ export function RouteCard({ vihar, onPress, featured }) {
             <Text style={s.confirmed}>{todayLabel}</Text>
           )
         )}
-      </Pressable>
+      </AnimatedPressable>
       <View style={s.cardFooter}>
-        <Pressable accessibilityRole="button" accessibilityLabel={action} onPress={onPress}
-          style={({ pressed }) => [s.action, featured && s.primary, pressed && s.pressed]}>
-          <Text style={[s.actionLabel, featured && { color: COLORS.white }]}>{action}</Text>
-          <Ionicons accessible={false} name="chevron-forward" size={22} color={featured ? COLORS.white : PRIMARY_DEEP} />
-        </Pressable>
+        <AnimatedPressable
+          pressScale={0.97}
+          haptic="light"
+          accessibilityRole="button"
+          accessibilityLabel={action}
+          onPress={onPress}
+          style={[s.action, featured && s.primary]}>
+          <Text style={[s.actionLabel, featured && s.actionLabelFeatured]}>{action}</Text>
+          <Ionicons
+            accessible={false}
+            name="chevron-forward"
+            size={22}
+            color={featured ? COLORS.white : PRIMARY_DEEP}
+          />
+        </AnimatedPressable>
         <GoogleMapsButton vihar={vihar} compact style={s.mapsBtn} />
       </View>
     </View>
   );
-}
+});
+
+const RouteCardResolved = React.memo(function RouteCardResolved({
+  vihar,
+  onPress,
+  featured,
+  joined: joinedProp,
+  todayRec: todayRecProp,
+}) {
+  const { state, indexes, isRegistered } = useAppData();
+  const { currentUserId } = useAuth();
+  const today = todayISO();
+
+  const joined = joinedProp !== undefined
+    ? joinedProp
+    : (currentUserId ? isRegistered(vihar.id, currentUserId) : false);
+
+  let todayRec = todayRecProp;
+  if (todayRec === undefined) {
+    if (!currentUserId) {
+      todayRec = null;
+    } else if (indexes?.attByViharUserDate instanceof Map) {
+      todayRec = indexes.attByViharUserDate.get(`${vihar.id}:${currentUserId}:${today}`) || null;
+    } else if (state?.attendance) {
+      todayRec =
+        state.attendance.find(
+          (a) => a.viharId === vihar.id && a.userId === currentUserId && a.date === today,
+        ) || null;
+    } else {
+      todayRec = null;
+    }
+  }
+
+  return (
+    <RouteCardView
+      vihar={vihar}
+      onPress={onPress}
+      featured={featured}
+      joined={joined}
+      todayRec={todayRec}
+    />
+  );
+});
+
+export const RouteCard = React.memo(function RouteCard({
+  vihar,
+  onPress,
+  featured,
+  joined,
+  todayRec,
+}) {
+  if (joined !== undefined && todayRec !== undefined) {
+    return (
+      <RouteCardView
+        vihar={vihar}
+        onPress={onPress}
+        featured={featured}
+        joined={joined}
+        todayRec={todayRec}
+      />
+    );
+  }
+  return (
+    <RouteCardResolved
+      vihar={vihar}
+      onPress={onPress}
+      featured={featured}
+      joined={joined}
+      todayRec={todayRec}
+    />
+  );
+});
 
 const s = StyleSheet.create({
+  flex: { flex: 1 },
   page: { flex: 1, backgroundColor: COLORS.creamLight },
   top: {
     backgroundColor: COLORS.cream,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
   },
-  header: { width: '100%', maxWidth: 720, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 10, minHeight: 76, gap: 14 },
+  header: {
+    width: '100%',
+    maxWidth: 720,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    minHeight: 76,
+    gap: 14,
+  },
   headerWide: { paddingHorizontal: 28, minHeight: 84 },
+  headerNarrow: { paddingHorizontal: 14 },
   stacked: { flexDirection: 'column', alignItems: 'flex-start', gap: 4 },
   title: {
     fontFamily: FONTS.display,
     color: INK,
     fontSize: 29,
     lineHeight: 35,
-    
     flexShrink: 1,
   },
   back: { flexDirection: 'row', alignItems: 'center', minHeight: 56, paddingRight: 8, marginLeft: -6 },
   backText: { fontFamily: FONTS.bold, color: INK, fontSize: 18 },
   content: { width: '100%', maxWidth: 720, alignSelf: 'center', padding: 18, gap: 18, paddingBottom: 36 },
+  listBody: { flex: 1, width: '100%', maxWidth: 720, alignSelf: 'center' },
   card: {
     backgroundColor: COLORS.card,
     borderRadius: 12,
@@ -229,9 +432,11 @@ const s = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
   },
-  pressed: { opacity: 0.74 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 },
   statusGroup: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, flexShrink: 1 },
+  statusActive: { color: GREEN },
+  statusEnded: { color: MUTED },
+  statusPlanned: { color: PRIMARY_DEEP },
   slotPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -268,6 +473,7 @@ const s = StyleSheet.create({
   origin: { width: 14, height: 14, borderRadius: 7, borderWidth: 3, borderColor: PRIMARY_DEEP, marginTop: 4 },
   line: { width: 3, backgroundColor: COLORS.border, flex: 1, marginVertical: 3 },
   stopText: { flex: 1, gap: 2 },
+  stopFirst: { paddingBottom: 16 },
   label: { fontFamily: FONTS.regular, fontSize: 16, color: MUTED },
   date: { fontFamily: FONTS.medium, fontSize: 16, color: MUTED },
   city: { fontFamily: FONTS.bold, fontSize: 23, color: INK },
@@ -301,9 +507,9 @@ const s = StyleSheet.create({
   actionLabel: {
     fontFamily: FONTS.bold,
     fontSize: 18,
-    
     textAlign: 'center',
     color: INK,
     flexShrink: 1,
   },
+  actionLabelFeatured: { color: COLORS.white },
 });

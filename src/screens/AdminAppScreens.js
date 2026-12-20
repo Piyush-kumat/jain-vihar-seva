@@ -1,11 +1,13 @@
+import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { FlashList } from '@shopify/flash-list';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { GoogleMapsButton, RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import { EditProfileScreen, ProfileScreen } from './AdminProfileScreens';
-import React, { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import TabShell from '../components/TabShell';
-import { Ionicons } from '@expo/vector-icons';
-import { Page } from '../components/Accessible';
+import { ListPage, Page } from '../components/Accessible';
+import { AnimatedPressable, hapticError, hapticSelection, hapticSuccess } from '../components/motion';
 import { Avatar, EmptyState, Field, PrimaryButton, SecondaryButton, StatCard } from '../components/ui';
 import { PosterSheet } from '../components/Poster';
 import { AuthedImage } from '../components/AuthedImage';
@@ -13,7 +15,7 @@ import { pickPhotoDataUrl } from '../services/media';
 import { MemberScreen, PublishScreen } from './AdminScreens';
 import { AttendanceScreen, NotificationsScreen, SaintsScreen, SevaksScreen } from './SevaScreens';
 import { HistoryScreen, Top3Screen } from './RecognitionScreens';
-import { useApp } from '../store/AppContext';
+import { useAppActions, useAppData, useAuth, useI18n } from '../store/AppContext';
 import { COLORS, FONTS, formatDate, todayISO } from '../theme';
 
 // The admin does not use the member app with an extra button. Admins get
@@ -34,6 +36,43 @@ const START_SLOTS = {
   evening: { labelKey: 'slot_evening', icon: 'moon-outline' },
 };
 
+const ROLE_KEYS = {
+  'Super Admin': 'role_super_admin',
+  'State Admin': 'role_state_admin',
+  'City Coordinator': 'role_city_coordinator',
+  'Sangh Coordinator': 'role_sangh_coordinator',
+  'Vihar Sevak': 'role_sevak',
+  'General User': 'role_general',
+};
+
+const FILTERS = [
+  { key: 'all', labelKey: 'filter_all_word' },
+  { key: 'planned', labelKey: 'status_upcoming' },
+  { key: 'active', labelKey: 'status_active' },
+  { key: 'completed', labelKey: 'filter_done_word' },
+];
+
+const ADMIN_TABS = [
+  { key: 'dashboard', labelKey: 'admin_tab_dashboard', icon: 'home-outline', iconActive: 'home' },
+  { key: 'vihars', labelKey: 'admin_tab_vihars', icon: 'footsteps-outline', iconActive: 'footsteps' },
+  { key: 'add', labelKey: 'admin_tab_add', icon: 'add-circle-outline', iconActive: 'add-circle' },
+  { key: 'people', labelKey: 'tab_people_word', icon: 'people-outline', iconActive: 'people' },
+  { key: 'me', labelKey: 'admin_word', icon: 'shield-outline', iconActive: 'shield-checkmark' },
+];
+
+const ADMIN_TAB_SET = new Set(ADMIN_TABS.map(tab => tab.key));
+const ADMIN_STACK_SET = new Set([
+  'manage', 'edit', 'member', 'attendance', 'notifications',
+  'saints', 'sevaks', 'history', 'top3', 'editProfile',
+]);
+
+const EMPTY_COUNTS = { registered: 0, attended: 0 };
+const EMPTY_LIST = [];
+
+const keyExtractorById = item => item.id;
+const keyExtractorManageItem = item => item.key;
+const getManageItemType = item => item.type;
+
 function sadhuSummary(v, tp) {
   return [
     String(v.sadhuName || '').trim(),
@@ -48,49 +87,52 @@ function sadhviSummary(v, tp) {
   ].filter(Boolean).join(' · ');
 }
 
-const ROLE_KEYS = {
-  'Super Admin': 'role_super_admin', 'State Admin': 'role_state_admin',
-  'City Coordinator': 'role_city_coordinator', 'Sangh Coordinator': 'role_sangh_coordinator',
-  'Vihar Sevak': 'role_sevak', 'General User': 'role_general',
-};
-
-function statusOf(v) {
+function statusOf(v, today = todayISO()) {
   if (v.status && STATUS[v.status]) return STATUS[v.status];
-  const today = todayISO();
   if (v.endDate && v.endDate < today) return STATUS.completed;
   if (v.startDate && v.startDate <= today) return STATUS.active;
   return STATUS.planned;
 }
 
-function statusKeyOf(v) {
+function statusKeyOf(v, today = todayISO()) {
   if (v.status && STATUS[v.status]) return v.status;
-  const today = todayISO();
   if (v.endDate && v.endDate < today) return 'completed';
   if (v.startDate && v.startDate <= today) return 'active';
   return 'planned';
 }
 
-function countsFor(state, viharId) {
-  const registered = state.registrations.filter(r => r.viharId === viharId).length;
-  const attended = new Set(state.attendance.filter(a => a.viharId === viharId).map(a => a.userId)).size;
-  return { registered, attended };
-}
+const ListGap = memo(function ListGap() {
+  return <View style={s.listGap} />;
+});
 
-function AdminChip() {
-  const { t } = useApp();
+const AdminChip = memo(function AdminChip() {
+  const { t } = useI18n();
   return (
     <View style={s.chip} accessible={false}>
       <Ionicons name="shield-checkmark-outline" size={16} color={COLORS.primaryDeep} />
       <Text style={s.chipText}>{t('admin_word')}</Text>
     </View>
   );
-}
+});
 
-function ViharManageRow({ v, state, currentUser, onPress }) {
-  const { t, tp, language } = useApp();
+const ADMIN_CHIP = <AdminChip />;
+
+const ManageRow = memo(function ManageRow({ icon, label, value }) {
+  return (
+    <View style={s.manageRow}>
+      <Ionicons accessible={false} name={icon} size={24} color={COLORS.primaryDeep} style={s.manageIcon} />
+      <View style={s.flexCol}>
+        <Text style={s.manageLabel}>{label}</Text>
+        <Text style={s.manageValue}>{value}</Text>
+      </View>
+    </View>
+  );
+});
+
+const ViharManageRow = memo(function ViharManageRow({ v, registered, attended, mine, onSelect }) {
+  const { t, tp, language } = useI18n();
+  const handlePress = useCallback(() => onSelect(v.id), [onSelect, v.id]);
   const status = statusOf(v);
-  const { registered, attended } = countsFor(state, v.id);
-  const mine = v.createdBy === currentUser?.id;
   const sadhuValue = sadhuSummary(v, tp);
   const sadhviValue = sadhviSummary(v, tp);
   const sadhuLine = sadhuValue ? `${t('sadhu_section_title')}: ${sadhuValue}` : '';
@@ -98,7 +140,10 @@ function ViharManageRow({ v, state, currentUser, onPress }) {
   const slot = START_SLOTS[v.startSlot] || null;
   const slotLabel = slot ? t(slot.labelKey) : '';
   return (
-    <Pressable accessibilityRole="button"
+    <AnimatedPressable
+      pressScale={0.98}
+      haptic="light"
+      accessibilityRole="button"
       accessibilityLabel={[
         v.title,
         t(status.labelKey),
@@ -108,8 +153,9 @@ function ViharManageRow({ v, state, currentUser, onPress }) {
         t('regs_attended_line', { regs: registered, att: attended }),
         mine ? t('you_published_participant') : '',
       ].filter(Boolean).join(', ')}
-      onPress={onPress}
-      style={({ pressed }) => [s.card, pressed && s.pressed]}>
+      onPress={handlePress}
+      style={s.card}
+    >
       <View style={s.viharTop}>
         <Text style={s.viharTitle}>{v.title}</Text>
         <View style={[s.statusChip, { backgroundColor: status.bg }]}>
@@ -142,33 +188,348 @@ function ViharManageRow({ v, state, currentUser, onPress }) {
           <Text style={s.youText}>{t('you_published_participant')}</Text>
         </View>
       )}
-    </Pressable>
+    </AnimatedPressable>
   );
-}
+});
+
+const MemberRow = memo(function MemberRow({ user, registered, attended, isMe, onSelect }) {
+  const { t, tp } = useI18n();
+  const handlePress = useCallback(() => onSelect(user.id), [onSelect, user.id]);
+  const subtitle = [
+    user.city,
+    ROLE_KEYS[user.role] ? t(ROLE_KEYS[user.role]) : user.role,
+  ].filter(Boolean).join(' · ');
+  return (
+    <AnimatedPressable
+      pressScale={0.98}
+      haptic="light"
+      accessibilityRole="button"
+      accessibilityLabel={`${user.name}, ${tp('vihar_joined', registered)}, ${tp('checkins_count', attended)}`}
+      onPress={handlePress}
+      style={s.card}
+    >
+      <View style={s.row}>
+        <Avatar name={user.name} size={48} color={COLORS.primaryDeep} />
+        <View style={s.memberInfo}>
+          <Text style={s.rowTitle}>{user.name}{isMe ? ` · ${t('you_suffix')}` : ''}</Text>
+          <Text style={s.meta}>{subtitle}</Text>
+          <Text style={s.body}>{registered} {t('joined_word')} · {tp('checkins_count', attended)}</Text>
+        </View>
+        <Ionicons accessible={false} name="chevron-forward" color={COLORS.primaryDeep} size={26} />
+      </View>
+    </AnimatedPressable>
+  );
+});
+
+const RosterItem = memo(function RosterItem({
+  person,
+  isOrganiser,
+  isMe,
+  active,
+  ended,
+  attended,
+  hasRecord,
+  busy,
+  isFirst,
+  isLast,
+  onOpenMember,
+  onToggleAttendance,
+  onRemove,
+}) {
+  const { t } = useI18n();
+  const handleOpen = useCallback(() => onOpenMember(person.id), [onOpenMember, person.id]);
+  const handleMark = useCallback(() => onToggleAttendance(person, true), [onToggleAttendance, person]);
+  const handleUndo = useCallback(() => onToggleAttendance(person, false), [onToggleAttendance, person]);
+  const handleRemove = useCallback(() => onRemove(person), [onRemove, person]);
+  const label = attended
+    ? t(active ? 'present_today' : 'attended_word')
+    : t(hasRecord ? 'awaiting_admin' : 'registered_status_word');
+  return (
+    <View style={[s.cardSlice, isLast && s.cardBottom]}>
+      <View style={[s.rosterItem, !isFirst && s.rosterItemSep]}>
+        <AnimatedPressable
+          pressScale={0.98}
+          haptic="light"
+          accessibilityRole="button"
+          accessibilityLabel={`${person.name}, ${label}`}
+          onPress={handleOpen}
+          style={s.rosterRowTouch}
+        >
+          <View style={s.rosterRow}>
+            <Avatar name={person.name} size={48} color={COLORS.primaryDeep} />
+            <View style={s.rosterInfo}>
+              <Text style={s.rowTitle}>
+                {person.name}{isOrganiser ? ` · ${t('organiser_word')}` : ''}{isMe ? ` · ${t('you_suffix')}` : ''}
+              </Text>
+              {!!person.city && <Text style={s.meta}>{person.city}</Text>}
+              <Text style={attended ? s.youText : s.meta}>{label}</Text>
+            </View>
+            <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.primaryDeep} />
+          </View>
+        </AnimatedPressable>
+        {active && (attended ? (
+          <SecondaryButton
+            title={t('undo_present')}
+            accessibilityLabel={t('undo_present') + ' · ' + person.name}
+            disabled={busy}
+            onPress={handleUndo}
+          />
+        ) : (
+          <PrimaryButton
+            title={t('mark_present')}
+            accessibilityLabel={t('mark_present') + ' · ' + person.name}
+            disabled={busy}
+            onPress={handleMark}
+          />
+        ))}
+        {!ended && !isOrganiser && (
+          <SecondaryButton
+            danger
+            icon="person-remove-outline"
+            title={t('remove_participant_btn')}
+            accessibilityLabel={t('remove_participant_btn') + ' · ' + person.name}
+            disabled={busy}
+            onPress={handleRemove}
+          />
+        )}
+      </View>
+    </View>
+  );
+});
+
+const SegmentRow = memo(function SegmentRow({ segment, index, isFirst, isLast, collapsible, routeNote }) {
+  const { t } = useI18n();
+  return (
+    <View style={[s.cardSlice, isLast && s.cardBottom]}>
+      <View style={[s.segmentBlock, !isFirst && s.segmentDivider]}>
+        <View style={s.segment}>
+          <View style={s.dayDot}><Text style={s.dayText}>{segment.day}</Text></View>
+          <View style={s.flexCol}>
+            <Text style={s.rowTitle}>{t('route_from_to', { from: segment.from, to: segment.to })}</Text>
+            <Text style={s.meta}>{t('day_km', { day: segment.day, km: segment.km })}</Text>
+          </View>
+        </View>
+        <RoutePreview
+          pins={segment.pins}
+          from={segment.from}
+          to={segment.to}
+          dayNumber={segment.day}
+          showDirections={true}
+          showDistanceCaption={false}
+          collapsible={collapsible}
+          defaultExpanded={index === 0}
+        />
+        {isLast && !!routeNote && <Text style={s.meta}>{routeNote}</Text>}
+      </View>
+    </View>
+  );
+});
+
+const ManageHeader = memo(function ManageHeader({
+  v,
+  status,
+  active,
+  ended,
+  sanghName,
+  isOrganiser,
+  registered,
+  todayAttended,
+  hasVerifiedSelfAtt,
+  feedback,
+  onEdit,
+  onCheckIn,
+  onRegister,
+  onWithdraw,
+}) {
+  const { t, tp, language } = useI18n();
+  const sadhuLine = sadhuSummary(v, tp);
+  const sadhviLine = sadhviSummary(v, tp);
+  const slotInfo = START_SLOTS[v.startSlot] || null;
+  const assemblyText = [slotInfo ? t(slotInfo.labelKey) : '', String(v.schedule || '').trim()].filter(Boolean).join(' · ');
+  const dateRangeValue = !v.endDate || v.startDate === v.endDate
+    ? formatDate(v.startDate, language)
+    : t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) });
+  const isErrorMsg = !!(feedback && !feedback.ok);
+  const isOkMsg = !!(feedback && feedback.ok && !feedback.busy && feedback.message);
+  return (
+    <View style={s.sectionStack}>
+      <View style={s.card}>
+        <View style={s.viharTop}>
+          <Text style={s.viharTitle}>{v.title}</Text>
+          <View style={[s.statusChip, { backgroundColor: status.bg }]}>
+            <Text style={[s.statusChipText, { color: status.fg }]}>{t(status.labelKey)}</Text>
+          </View>
+        </View>
+        <Text style={s.meta}>{t('route_line', { start: v.startCity, dest: v.destination, km: v.distanceKm })}</Text>
+        {!!sadhuLine && (
+          <ManageRow icon="person-outline" label={t('sadhu_section_title')} value={sadhuLine} />
+        )}
+        {!!sadhviLine && (
+          <ManageRow icon="flower-outline" label={t('sadhvi_section_title')} value={sadhviLine} />
+        )}
+        <ManageRow icon="calendar-outline" label={t('dates_word')} value={dateRangeValue} />
+        <ManageRow icon="people-outline" label={t('organising_sangh_word')} value={sanghName} />
+        <ManageRow icon="time-outline" label={t('assembly_schedule_title')} value={assemblyText || t('schedule_tba')} />
+        <GoogleMapsButton vihar={v} />
+        <SecondaryButton icon="create-outline" title={t('edit_vihar')} onPress={onEdit} />
+      </View>
+
+      <View style={s.card}>
+        <Text style={s.heading} accessibilityRole="header">{t('your_participation_title')}</Text>
+        {isErrorMsg && <Text accessibilityRole="alert" style={s.error}>{feedback.error}</Text>}
+        {isOkMsg && <Text accessibilityLiveRegion="polite" style={s.feedbackOk}>{feedback.message}</Text>}
+        {ended ? (
+          <Text style={s.body}>{t('ended_body')}</Text>
+        ) : registered ? (
+          <>
+            <View style={s.youRow}>
+              <Ionicons accessible={false} name="checkmark-circle" size={24} color={COLORS.green} />
+              <Text style={s.youText}>
+                {isOrganiser
+                  ? t('organiser_auto_short')
+                  : t('you_registered_body')}
+              </Text>
+            </View>
+            {todayAttended ? (
+              <View style={s.youRow}>
+                <Ionicons accessible={false} name="calendar-outline" size={24} color={COLORS.green} />
+                <Text style={s.youText}>{t('today_verified_body')}</Text>
+              </View>
+            ) : !active ? (
+              <Text style={s.meta}>{t('checkin_opens_on', { date: formatDate(v.startDate, language) })}</Text>
+            ) : (
+              <PrimaryButton title={t('check_in_today_btn')} disabled={!!feedback?.busy} onPress={onCheckIn} />
+            )}
+            {!isOrganiser && !hasVerifiedSelfAtt && (
+              <SecondaryButton
+                danger
+                icon="exit-outline"
+                title={t('withdraw_btn')}
+                disabled={!!feedback?.busy}
+                onPress={onWithdraw}
+              />
+            )}
+          </>
+        ) : (
+          <>
+            <Text style={s.body}>{t('not_on_roster_body')}</Text>
+            <PrimaryButton title={t('register_participant_btn')} disabled={!!feedback?.busy} onPress={onRegister} />
+          </>
+        )}
+      </View>
+    </View>
+  );
+});
+
+const ManageFooter = memo(function ManageFooter({
+  hasPhoto,
+  groupPhotoSource,
+  photoBusy,
+  photoNote,
+  canDelete,
+  deleteDisabled,
+  onAddPhoto,
+  onRemovePhoto,
+  onOpenPoster,
+  onDelete,
+}) {
+  const { t } = useI18n();
+  return (
+    <View style={s.footerStack}>
+      <View style={s.card}>
+        <Text style={s.heading} accessibilityRole="header">{t('group_photo_title')}</Text>
+        {hasPhoto && groupPhotoSource ? (
+          <AuthedImage
+            source={groupPhotoSource}
+            style={s.photo}
+            accessibilityLabel={t('group_photo_title')}
+          />
+        ) : (
+          <Text style={s.body}>{t('group_photo_empty')}</Text>
+        )}
+        <Text style={s.meta}>{t('group_photo_hint')}</Text>
+        {!!photoNote && <Text accessibilityLiveRegion="polite" style={s.youText}>{photoNote}</Text>}
+        <PrimaryButton
+          icon="image-outline"
+          title={photoBusy ? t('uploading') : hasPhoto ? t('group_photo_change') : t('group_photo_add')}
+          disabled={photoBusy}
+          onPress={onAddPhoto}
+        />
+        {hasPhoto && (
+          <SecondaryButton
+            danger
+            icon="trash-outline"
+            title={t('group_photo_remove')}
+            disabled={photoBusy}
+            onPress={onRemovePhoto}
+          />
+        )}
+      </View>
+
+      <View style={s.card}>
+        <Text style={s.heading} accessibilityRole="header">{t('poster_card_title')}</Text>
+        <Text style={s.body}>{t('poster_hint')}</Text>
+        <PrimaryButton icon="download-outline" title={t('poster_download')} onPress={onOpenPoster} />
+      </View>
+
+      {canDelete && (
+        <SecondaryButton
+          danger
+          icon="trash-outline"
+          title={t('delete_vihar')}
+          disabled={deleteDisabled}
+          onPress={onDelete}
+        />
+      )}
+    </View>
+  );
+});
 
 export function AdminDashboardScreen({ navigate }) {
-  const { state, currentUser, t, tp, language } = useApp();
-  const today = todayISO();
-  const byStart = [...state.vihars].sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
-  const featured = byStart.find(v => statusKeyOf(v) === 'active') || byStart.find(v => statusKeyOf(v) === 'planned');
+  const { state, indexes } = useAppData();
+  const { currentUser } = useAuth();
+  const { t, tp, language } = useI18n();
+
+  const vihars = state?.vihars || EMPTY_LIST;
+  const registrationsCount = state?.registrations?.length || 0;
+  const checkedInCount = indexes?.uniqueAttPairCount ?? 0;
+  const viharCountsMap = indexes?.viharCountsMap;
+
+  const featured = useMemo(() => {
+    const today = todayISO();
+    const byStart = [...vihars].sort((a, b) => String(a.startDate).localeCompare(String(b.startDate)));
+    return byStart.find(v => statusKeyOf(v, today) === 'active')
+      || byStart.find(v => statusKeyOf(v, today) === 'planned')
+      || null;
+  }, [vihars]);
+
+  const recentVihars = useMemo(() => vihars.slice(0, 3), [vihars]);
+
+  const openManage = useCallback(viharId => navigate('manage', { viharId }), [navigate]);
+  const openFeatured = useCallback(() => {
+    if (featured) navigate('manage', { viharId: featured.id });
+  }, [featured, navigate]);
+
   const featuredStatus = featured ? statusOf(featured) : null;
-  const featuredCounts = featured ? countsFor(state, featured.id) : null;
+  const featuredCounts = featured ? (viharCountsMap?.get(featured.id) || EMPTY_COUNTS) : EMPTY_COUNTS;
   const featuredSadhuValue = featured ? sadhuSummary(featured, tp) : '';
   const featuredSadhviValue = featured ? sadhviSummary(featured, tp) : '';
   const featuredSadhuLine = featuredSadhuValue ? `${t('sadhu_section_title')}: ${featuredSadhuValue}` : '';
   const featuredSadhviLine = featuredSadhviValue ? `${t('sadhvi_section_title')}: ${featuredSadhviValue}` : '';
   const featuredSlot = featured ? (START_SLOTS[featured.startSlot] || null) : null;
   const firstName = String(currentUser?.name || '').trim().split(' ')[0];
+  const currentUserId = currentUser?.id;
+
   return (
-    <Page title={t('dashboard_title')} right={<AdminChip />}>
+    <Page title={t('dashboard_title')} right={ADMIN_CHIP}>
       <View style={s.heroCard}>
         <Text style={s.heroTitle} accessibilityRole="header">{[t('jai_jinendra'), firstName].filter(Boolean).join(', ')}</Text>
       </View>
 
       <View style={s.statsRow}>
-        <StatCard value={state.vihars.length} label={t('stat_published_word')} icon="footsteps-outline" />
-        <StatCard value={state.registrations.length} label={t('stat_registered_word')} icon="people-outline" />
-        <StatCard value={new Set(state.attendance.map(a => a.viharId + ':' + a.userId)).size} label={t('stat_checked_in_word')} icon="checkmark-circle-outline" />
+        <StatCard value={vihars.length} label={t('stat_published_word')} icon="footsteps-outline" />
+        <StatCard value={registrationsCount} label={t('stat_registered_word')} icon="people-outline" />
+        <StatCard value={checkedInCount} label={t('stat_checked_in_word')} icon="checkmark-circle-outline" />
       </View>
 
       {featured ? (
@@ -200,209 +561,345 @@ export function AdminDashboardScreen({ navigate }) {
           )}
           <Text style={s.meta}>{formatDate(featured.startDate, language)} – {formatDate(featured.endDate, language)} · {t('route_line', { start: featured.startCity, dest: featured.destination, km: featured.distanceKm })}</Text>
           <Text style={s.body}>{t('regs_attended_line', { regs: featuredCounts.registered, att: featuredCounts.attended })}</Text>
-          <PrimaryButton title={t('manage_this_vihar_btn')} icon="construct-outline"
-            onPress={() => navigate('manage', { viharId: featured.id })} />
+          <PrimaryButton title={t('manage_this_vihar_btn')} icon="construct-outline" onPress={openFeatured} />
         </View>
       ) : (
         <EmptyState icon="footsteps-outline" title={t('home_empty_title')} />
       )}
 
-      {state.vihars.length > 0 && (
+      {recentVihars.length > 0 && (
         <>
           <Text style={s.heading} accessibilityRole="header">{t('recently_published_title')}</Text>
-          {state.vihars.slice(0, 3).map(v => (
-            <ViharManageRow key={v.id} v={v} state={state} currentUser={currentUser}
-              onPress={() => navigate('manage', { viharId: v.id })} />
-          ))}
+          {recentVihars.map(v => {
+            const counts = viharCountsMap?.get(v.id) || EMPTY_COUNTS;
+            return (
+              <ViharManageRow
+                key={v.id}
+                v={v}
+                registered={counts.registered}
+                attended={counts.attended}
+                mine={v.createdBy === currentUserId}
+                onSelect={openManage}
+              />
+            );
+          })}
         </>
       )}
     </Page>
   );
 }
 
-const FILTERS = [
-  { key: 'all', labelKey: 'filter_all_word' },
-  { key: 'planned', labelKey: 'status_upcoming' },
-  { key: 'active', labelKey: 'status_active' },
-  { key: 'completed', labelKey: 'filter_done_word' },
-];
-
 export function AdminViharsScreen({ navigate }) {
-  const { state, currentUser, t } = useApp();
+  const { state, indexes } = useAppData();
+  const { currentUser } = useAuth();
+  const { t } = useI18n();
   const { width } = useWindowDimensions();
-  const compactFilter = width < 360;
   const [filter, setFilter] = useState('all');
-  const shown = filter === 'all' ? state.vihars : state.vihars.filter(v => statusKeyOf(v) === filter);
-  return (
-    <Page title={t('manage_vihars_title')} right={<AdminChip />}>
+
+  const compactFilter = width < 360;
+  const hPad = width < 340 ? 14 : width >= 600 ? 28 : 18;
+  const vihars = state?.vihars || EMPTY_LIST;
+  const countsMap = indexes?.viharCountsMap;
+  const currentUserId = currentUser?.id;
+
+  const shown = useMemo(() => {
+    if (filter === 'all') return vihars;
+    const today = todayISO();
+    return vihars.filter(v => statusKeyOf(v, today) === filter);
+  }, [vihars, filter]);
+
+  const openManage = useCallback(viharId => navigate('manage', { viharId }), [navigate]);
+
+  const renderVihar = useCallback(({ item }) => {
+    const counts = countsMap?.get(item.id) || EMPTY_COUNTS;
+    return (
+      <ViharManageRow
+        v={item}
+        registered={counts.registered}
+        attended={counts.attended}
+        mine={item.createdBy === currentUserId}
+        onSelect={openManage}
+      />
+    );
+  }, [countsMap, currentUserId, openManage]);
+
+  const contentStyle = useMemo(
+    () => ({ paddingHorizontal: hPad, paddingTop: 18, paddingBottom: 36 }),
+    [hPad],
+  );
+
+  const listHeader = useMemo(() => (
+    <View style={s.listHeaderBlock}>
       <View style={s.switch}>
         {FILTERS.map(f => {
           const selected = filter === f.key;
           return (
-            <Pressable key={f.key} accessibilityRole="tab" accessibilityState={{ selected }}
-              accessibilityLabel={t(f.labelKey)} onPress={() => setFilter(f.key)}
-              style={({ pressed }) => [s.option, selected && s.selected, pressed && s.pressed]}>
-              <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}
-                style={[s.choice, { fontSize: compactFilter ? 13 : 15 }, selected && s.on]}>{t(f.labelKey)}</Text>
-            </Pressable>
+            <View key={f.key} style={s.optionWrap}>
+              <AnimatedPressable
+                pressScale={0.98}
+                haptic="selection"
+                accessibilityRole="tab"
+                accessibilityState={{ selected }}
+                accessibilityLabel={t(f.labelKey)}
+                onPress={() => setFilter(f.key)}
+                style={[s.option, selected && s.selected]}
+              >
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                  style={[s.choice, { fontSize: compactFilter ? 13 : 15 }, selected && s.on]}
+                >
+                  {t(f.labelKey)}
+                </Text>
+              </AnimatedPressable>
+            </View>
           );
         })}
       </View>
       <Text style={s.heading} accessibilityRole="header">{t('vihars_count_title', { count: shown.length })}</Text>
-      {shown.length === 0 && (
-        filter === 'all'
-          ? <EmptyState icon="footsteps-outline" title={t('no_vihars_admin_title')} />
-          : <EmptyState icon="footsteps-outline" title={t('no_vihars_filter_title')} />
-      )}
-      {shown.map(v => (
-        <ViharManageRow key={v.id} v={v} state={state} currentUser={currentUser}
-          onPress={() => navigate('manage', { viharId: v.id })} />
-      ))}
-    </Page>
+    </View>
+  ), [filter, compactFilter, shown.length, t]);
+
+  const listEmpty = useMemo(() => (
+    <EmptyState
+      icon="footsteps-outline"
+      title={filter === 'all' ? t('no_vihars_admin_title') : t('no_vihars_filter_title')}
+    />
+  ), [filter, t]);
+
+  return (
+    <ListPage title={t('manage_vihars_title')} right={ADMIN_CHIP} padded={false}>
+      <FlashList
+        data={shown}
+        keyExtractor={keyExtractorById}
+        renderItem={renderVihar}
+        extraData={countsMap}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        ItemSeparatorComponent={ListGap}
+        contentContainerStyle={contentStyle}
+      />
+    </ListPage>
   );
 }
 
 export function AdminPeopleScreen({ navigate }) {
-  const { state, currentUser, t, tp } = useApp();
+  const { state, indexes } = useAppData();
+  const { currentUser } = useAuth();
+  const { t } = useI18n();
+  const { width } = useWindowDimensions();
   const [query, setQuery] = useState('');
-  const results = state.users.filter(u => [u.name, u.city, u.mobile].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
-  return (
-    <Page title={t('tab_people_word')} right={<AdminChip />}>
-      <Text style={s.body}>{t('people_intro_body')}</Text>
-      <Field label={t('find_member_label')} placeholder={t('find_member_placeholder')} value={query} onChangeText={setQuery} />
-      <Text style={s.heading} accessibilityRole="header">{t('members_count_title', { count: results.length })}</Text>
-      {results.length === 0 && <EmptyState icon="people-outline" title={t('no_members_title')} />}
-      {results.map(u => {
-        const joined = state.registrations.filter(r => r.userId === u.id).length;
-        const attended = state.attendance.filter(a => a.userId === u.id).length;
-        return (
-          <Pressable key={u.id} accessibilityRole="button"
-            accessibilityLabel={`${u.name}, ${tp('vihar_joined', joined)}, ${tp('checkins_count', attended)}`}
-            onPress={() => navigate('member', { userId: u.id })}
-            style={({ pressed }) => [s.card, s.row, pressed && s.pressed]}>
-            <Avatar name={u.name} size={48} color={COLORS.primaryDeep} />
-            <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-              <Text style={s.rowTitle}>{u.name}{u.id === currentUser?.id ? ` · ${t('you_suffix')}` : ''}</Text>
-              <Text style={s.meta}>{[u.city, ROLE_KEYS[u.role] ? t(ROLE_KEYS[u.role]) : u.role].filter(Boolean).join(' · ')}</Text>
-              <Text style={s.body}>{joined} {t('joined_word')} · {tp('checkins_count', attended)}</Text>
-            </View>
-            <Ionicons accessible={false} name="chevron-forward" color={COLORS.primaryDeep} size={26} />
-          </Pressable>
-        );
-      })}
-    </Page>
-  );
-}
 
-function ManageRow({ icon, label, value }) {
+  const hPad = width < 340 ? 14 : width >= 600 ? 28 : 18;
+  const users = state?.users || EMPTY_LIST;
+  const countsMap = indexes?.userCountsMap;
+  const currentUserId = currentUser?.id;
+
+  const searchableUsers = useMemo(
+    () => users.map(u => ({
+      user: u,
+      haystack: [u.name, u.city, u.mobile].filter(Boolean).join(' ').toLowerCase(),
+    })),
+    [users],
+  );
+
+  const deferredQuery = useDeferredValue(query);
+
+  const results = useMemo(() => {
+    const q = deferredQuery.trim().toLowerCase();
+    if (!q) return users;
+    const matched = [];
+    for (let i = 0; i < searchableUsers.length; i++) {
+      if (searchableUsers[i].haystack.includes(q)) matched.push(searchableUsers[i].user);
+    }
+    return matched;
+  }, [users, searchableUsers, deferredQuery]);
+
+  const openMember = useCallback(userId => navigate('member', { userId }), [navigate]);
+
+  const renderMember = useCallback(({ item }) => {
+    const counts = countsMap?.get(item.id) || EMPTY_COUNTS;
+    return (
+      <MemberRow
+        user={item}
+        registered={counts.registered}
+        attended={counts.attended}
+        isMe={item.id === currentUserId}
+        onSelect={openMember}
+      />
+    );
+  }, [countsMap, currentUserId, openMember]);
+
+  const listContentStyle = useMemo(
+    () => ({ paddingHorizontal: hPad, paddingTop: 0, paddingBottom: 36 }),
+    [hPad],
+  );
+
+  const countHeader = useMemo(() => (
+    <Text style={[s.heading, s.listCountHeading]} accessibilityRole="header">
+      {t('members_count_title', { count: results.length })}
+    </Text>
+  ), [results.length, t]);
+
+  const emptyMembers = useMemo(
+    () => <EmptyState icon="people-outline" title={t('no_members_title')} />,
+    [t],
+  );
+
   return (
-    <View style={s.manageRow}>
-      <Ionicons accessible={false} name={icon} size={24} color={COLORS.primaryDeep} style={s.manageIcon} />
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={s.manageLabel}>{label}</Text>
-        <Text style={s.manageValue}>{value}</Text>
+    <ListPage title={t('tab_people_word')} right={ADMIN_CHIP} padded={false}>
+      <View style={[s.searchBarWrap, { paddingHorizontal: hPad }]}>
+        <Text style={s.body}>{t('people_intro_body')}</Text>
+        <Field
+          label={t('find_member_label')}
+          placeholder={t('find_member_placeholder')}
+          value={query}
+          onChangeText={setQuery}
+        />
       </View>
-    </View>
+      <View style={s.listFlex}>
+        <FlashList
+          data={results}
+          keyExtractor={keyExtractorById}
+          renderItem={renderMember}
+          extraData={countsMap}
+          ListHeaderComponent={countHeader}
+          ListEmptyComponent={emptyMembers}
+          ItemSeparatorComponent={ListGap}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={listContentStyle}
+        />
+      </View>
+    </ListPage>
   );
 }
 
 export function AdminViharManageScreen({ viharId, navigate, goBack }) {
-  const { state, currentUser, userById, sanghById, isRegistered, registerForVihar, withdrawRegistration, removeParticipant,
-    markAttendance, setPresent, deleteVihar, photoSource, uploadPhoto, removePhoto, t, tp, language } = useApp();
-  const v = state.vihars.find((x) => x.id === viharId && x.approvalStatus === 'approved');
+  const { indexes, isRegistered } = useAppData();
+  const { currentUser, photoSource } = useAuth();
+  const {
+    registerForVihar,
+    withdrawRegistration,
+    removeParticipant,
+    markAttendance,
+    setPresent,
+    deleteVihar,
+    uploadPhoto,
+    removePhoto,
+  } = useAppActions();
+  const { t, tp, language } = useI18n();
+  const { width } = useWindowDimensions();
+
   const [feedback, setFeedback] = useState(null);
   const [deleting, setDeleting] = useState(false);
   const [posterOpen, setPosterOpen] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoNote, setPhotoNote] = useState(null);
 
-  async function addGroupPhoto() {
-    if (photoBusy || !v) return;
-    setPhotoNote(null);
-    const picked = await pickPhotoDataUrl();
-    if (picked.canceled) return;
-    if (picked.error === 'permission') return Alert.alert(t('group_photo_title'), t('group_photo_permission'));
-    if (picked.error === 'too-large') return Alert.alert(t('group_photo_title'), t('group_photo_too_large'));
-    setPhotoBusy(true);
-    const result = await uploadPhoto(v.id, picked.dataUrl);
-    setPhotoBusy(false);
-    if (!result.ok) Alert.alert(t('group_photo_title'), result.error || t('group_photo_failed'));
-    else setPhotoNote(t('group_photo_saved'));
-  }
+  const hPad = width < 340 ? 14 : width >= 600 ? 28 : 18;
+  const today = todayISO();
 
-  function confirmRemovePhoto() {
-    Alert.alert(t('group_photo_title'), t('group_photo_remove_confirm'), [
-      { text: t('cancel'), style: 'cancel' },
-      { text: t('group_photo_remove'), style: 'destructive', onPress: async () => {
-        setPhotoBusy(true);
-        const result = await removePhoto(v.id);
-        setPhotoBusy(false);
-        if (!result.ok) Alert.alert(t('group_photo_title'), result.error || t('group_photo_failed'));
-      } },
-    ]);
-  }
-  function confirmDelete() {
-    Alert.alert(t('delete_vihar'), t('delete_warning', { name: v.title }), [
-      { text: t('cancel'), style: 'cancel' },
-      { text: t('delete_vihar'), style: 'destructive', onPress: async () => {
-        setDeleting(true);
-        const result = await deleteVihar(v.id);
-        setDeleting(false);
-        if (result.ok) goBack();
-        else Alert.alert(t('delete_vihar'), result.error);
-      } },
-    ]);
-  }
-  if (!v) {
-    return (
-      <Page title={t('manage_vihar_title')} goBack={goBack}>
-        <EmptyState icon="footsteps-outline" title={t('vihar_not_found_title')} body={t('vihar_not_found_admin_body')} />
-      </Page>
-    );
-  }
-  const status = statusOf(v);
-  const isOrganiser = !!v.createdBy && v.createdBy === currentUser.id;
-  const registered = isRegistered(v.id, currentUser.id);
-  const ended = statusKeyOf(v) === 'completed';
-  const todayAttended = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.date === todayISO());
-  const hasVerifiedSelfAtt = state.attendance.some(a => a.viharId === v.id && a.userId === currentUser.id && a.verified);
-  const roster = state.registrations.filter(r => r.viharId === v.id).map(r => userById(r.userId)).filter(Boolean);
-  const active = statusKeyOf(v) === 'active';
-  const records = new Map(state.attendance.filter(a => a.viharId === v.id && (!active || a.date === todayISO()))
-    .sort((a,b) => Number(a.verified) - Number(b.verified)).map(a => [a.userId, a]));
-  const presentCount = roster.filter(p => records.get(p.id)?.verified).length;
+  const v = useMemo(() => {
+    const found = indexes?.viharsById?.get(viharId);
+    return found && found.approvalStatus === 'approved' ? found : null;
+  }, [indexes, viharId]);
+
+  const viharRegs = indexes?.regsByVihar?.get(viharId) || EMPTY_LIST;
+  const viharAtt = indexes?.attByVihar?.get(viharId) || EMPTY_LIST;
+  const usersById = indexes?.usersById;
+
+  const status = v ? statusOf(v, today) : null;
+  const statusKey = v ? statusKeyOf(v, today) : null;
+  const active = statusKey === 'active';
+  const ended = statusKey === 'completed';
+  const isOrganiser = !!v?.createdBy && v.createdBy === currentUser?.id;
+  const registered = !!(v && currentUser && isRegistered(v.id, currentUser.id));
+
+  const sanghName = useMemo(
+    () => (v ? (indexes?.sanghsById?.get(v.sanghId)?.name || v.sanghId) : ''),
+    [indexes, v],
+  );
+
+  const todayAttended = !!(
+    v && currentUser && indexes?.attByViharUserDate?.has(`${v.id}:${currentUser.id}:${today}`)
+  );
+  const hasVerifiedSelfAtt = !!(
+    v && currentUser && indexes?.verifiedViharUserKeys?.has(`${v.id}:${currentUser.id}`)
+  );
+
+  const roster = useMemo(() => {
+    if (!usersById || viharRegs.length === 0) return EMPTY_LIST;
+    const list = [];
+    for (let i = 0; i < viharRegs.length; i++) {
+      const u = usersById.get(viharRegs[i].userId);
+      if (u) list.push(u);
+    }
+    return list;
+  }, [viharRegs, usersById]);
+
+  const recordsMap = useMemo(() => {
+    const map = new Map();
+    for (let i = 0; i < viharAtt.length; i++) {
+      const a = viharAtt[i];
+      if (active && a.date !== today) continue;
+      const prev = map.get(a.userId);
+      if (!prev || (!prev.verified && a.verified)) {
+        map.set(a.userId, a);
+      }
+    }
+    return map;
+  }, [viharAtt, active, today]);
+
+  const presentCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < roster.length; i++) {
+      if (recordsMap.get(roster[i].id)?.verified) count += 1;
+    }
+    return count;
+  }, [roster, recordsMap]);
+
   // Poster counts every attendance row for this Vihar (admin-marked or self
   // check-in), not just today's, so a finished Vihar shows the full picture.
-  const posterFor = vihar => {
-    const presentIds = new Set(state.attendance.filter(a => a.viharId === vihar.id).map(a => a.userId));
-    const present = roster.filter(p => presentIds.has(p.id));
-    const absent = roster.filter(p => !presentIds.has(p.id));
-    const statusKey = statusKeyOf(vihar);
-    const sameDay = !vihar.endDate || vihar.startDate === vihar.endDate;
+  // Memoized strictly while the PosterSheet is open so background polls don't
+  // rebuild the payload unnecessarily.
+  const posterData = useMemo(() => {
+    if (!posterOpen || !v) return null;
+    const presentIds = indexes?.attUsersByVihar?.get(v.id);
+    const present = [];
+    const absent = [];
+    for (let i = 0; i < roster.length; i++) {
+      const p = roster[i];
+      if (presentIds?.has(p.id)) present.push(p);
+      else absent.push(p);
+    }
+    const vStatusKey = statusKeyOf(v, today);
+    const sameDay = !v.endDate || v.startDate === v.endDate;
     const dates = sameDay
-      ? formatDate(vihar.startDate, language)
-      : t('date_range', { start: formatDate(vihar.startDate, language), end: formatDate(vihar.endDate, language) });
-    const statusBadgeKey = statusKey === 'completed'
+      ? formatDate(v.startDate, language)
+      : t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) });
+    const statusBadgeKey = vStatusKey === 'completed'
       ? 'poster_status_completed'
-      : statusKey === 'active'
+      : vStatusKey === 'active'
         ? 'poster_status_active'
         : 'poster_status_planned';
-    const slotInfo = START_SLOTS[vihar.startSlot] || null;
+    const slotInfo = START_SLOTS[v.startSlot] || null;
     return {
-      title: vihar.title,
-      sadhuName: vihar.sadhuName || '',
-      sadhuCount: vihar.sadhuCount || 0,
-      sadhviName: vihar.sadhviName || '',
-      sadhviCount: vihar.sadhviCount || 0,
+      title: v.title,
+      sadhuName: v.sadhuName || '',
+      sadhuCount: v.sadhuCount || 0,
+      sadhviName: v.sadhviName || '',
+      sadhviCount: v.sadhviCount || 0,
       startSlotLabel: slotInfo ? t(slotInfo.labelKey) : '',
-      route: t('route_line', { start: vihar.startCity, dest: vihar.destination, km: vihar.distanceKm }),
-      startCity: vihar.startCity,
-      destination: vihar.destination,
-      distanceKm: vihar.distanceKm,
-      daysCount: (vihar.routeSegments || []).length || 1,
-      sanghName: sanghById(vihar.sanghId)?.name || '',
+      route: t('route_line', { start: v.startCity, dest: v.destination, km: v.distanceKm }),
+      startCity: v.startCity,
+      destination: v.destination,
+      distanceKm: v.distanceKm,
+      daysCount: (v.routeSegments || []).length || 1,
+      sanghName: indexes?.sanghsById?.get(v.sanghId)?.name || '',
       dates,
-      status: statusKey,
+      status: vStatusKey,
       registered: roster.length,
       present: present.length,
       absent: absent.length,
@@ -413,9 +910,9 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         tagline: t('poster_tagline'),
         statusBadge: t(statusBadgeKey),
         sadhuLabel: t('poster_sadhu_label'),
-        sadhuCountBadge: vihar.sadhuCount > 0 ? tp('sadhu_count_value', vihar.sadhuCount) : '',
+        sadhuCountBadge: v.sadhuCount > 0 ? tp('sadhu_count_value', v.sadhuCount) : '',
         sadhviLabel: t('poster_sadhvi_label'),
-        sadhviCountBadge: vihar.sadhviCount > 0 ? tp('sadhvi_count_value', vihar.sadhviCount) : '',
+        sadhviCountBadge: v.sadhviCount > 0 ? tp('sadhvi_count_value', v.sadhviCount) : '',
         from: t('poster_from'),
         to: t('poster_to'),
         route: t('poster_route_word'),
@@ -432,33 +929,149 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         nonePresent: t('poster_none_present'),
       },
     };
-  };
-  function updateAttendance(person, present) {
+  }, [posterOpen, v, roster, today, indexes, language, t, tp]);
+
+  const groupPhotoSource = useMemo(
+    () => (v?.photoVersion && photoSource ? photoSource(v.id, v.photoVersion) : null),
+    [v?.id, v?.photoVersion, photoSource],
+  );
+
+  const posterPhotoSource = useMemo(
+    () => (posterOpen && v?.photoVersion && photoSource ? photoSource(v.id, v.photoVersion) : null),
+    [posterOpen, v?.id, v?.photoVersion, photoSource],
+  );
+
+  const openEdit = useCallback(() => {
+    if (v) navigate('edit', { vihar: v });
+  }, [v, navigate]);
+
+  const openMember = useCallback(userId => navigate('member', { userId }), [navigate]);
+
+  const openPoster = useCallback(() => {
+    hapticSelection();
+    setPosterOpen(true);
+  }, []);
+
+  const closePoster = useCallback(() => setPosterOpen(false), []);
+
+  const addGroupPhoto = useCallback(async () => {
+    if (photoBusy || !v) return;
+    hapticSelection();
+    setPhotoNote(null);
+    const picked = await pickPhotoDataUrl();
+    if (picked.canceled) return;
+    if (picked.error === 'permission') {
+      hapticError();
+      return Alert.alert(t('group_photo_title'), t('group_photo_permission'));
+    }
+    if (picked.error === 'too-large') {
+      hapticError();
+      return Alert.alert(t('group_photo_title'), t('group_photo_too_large'));
+    }
+    setPhotoBusy(true);
+    const result = await uploadPhoto(v.id, picked.dataUrl);
+    setPhotoBusy(false);
+    if (!result.ok) {
+      hapticError();
+      Alert.alert(t('group_photo_title'), result.error || t('group_photo_failed'));
+    } else {
+      hapticSuccess();
+      setPhotoNote(t('group_photo_saved'));
+    }
+  }, [photoBusy, v, uploadPhoto, t]);
+
+  const confirmRemovePhoto = useCallback(() => {
+    if (!v) return;
+    hapticSelection();
+    Alert.alert(t('group_photo_title'), t('group_photo_remove_confirm'), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('group_photo_remove'),
+        style: 'destructive',
+        onPress: async () => {
+          setPhotoBusy(true);
+          const result = await removePhoto(v.id);
+          setPhotoBusy(false);
+          if (!result.ok) {
+            hapticError();
+            Alert.alert(t('group_photo_title'), result.error || t('group_photo_failed'));
+          } else {
+            hapticSuccess();
+            setPhotoNote(null);
+          }
+        },
+      },
+    ]);
+  }, [v, removePhoto, t]);
+
+  const confirmDelete = useCallback(() => {
+    if (!v) return;
+    hapticSelection();
+    Alert.alert(t('delete_vihar'), t('delete_warning', { name: v.title }), [
+      { text: t('cancel'), style: 'cancel' },
+      {
+        text: t('delete_vihar'),
+        style: 'destructive',
+        onPress: async () => {
+          setDeleting(true);
+          const result = await deleteVihar(v.id);
+          setDeleting(false);
+          if (result.ok) {
+            hapticSuccess();
+            goBack();
+          } else {
+            hapticError();
+            Alert.alert(t('delete_vihar'), result.error);
+          }
+        },
+      },
+    ]);
+  }, [v, deleteVihar, goBack, t]);
+
+  const updateAttendance = useCallback((person, present) => {
+    if (!v) return;
     const save = async () => {
       setFeedback({ busy: true, ok: true });
       const result = await setPresent(v.id, person.id, present);
       setFeedback(null);
-      if (!result.ok) Alert.alert(t('attendance_title'), result.error);
+      if (result.ok) {
+        hapticSuccess();
+      } else {
+        hapticError();
+        Alert.alert(t('attendance_title'), result.error);
+      }
     };
-    if (present) return save();
+    hapticSelection();
+    if (present) {
+      save();
+      return;
+    }
     Alert.alert(t('undo_present'), person.name, [
       { text: t('cancel'), style: 'cancel' },
       { text: t('undo_present'), style: 'destructive', onPress: save },
     ]);
-  }
-  const totalKm = v.distanceKm;
-  const sadhuLine = sadhuSummary(v, tp);
-  const sadhviLine = sadhviSummary(v, tp);
-  const slotInfo = START_SLOTS[v.startSlot] || null;
-  const assemblyText = [slotInfo ? t(slotInfo.labelKey) : '', String(v.schedule || '').trim()].filter(Boolean).join(' · ');
-  const isErrorMsg = feedback && !feedback.ok;
-  const isOkMsg = feedback && feedback.ok && !feedback.busy && !!feedback.message;
-  async function act(action) {
+  }, [v, setPresent, t]);
+
+  const act = useCallback(async action => {
+    if (!v) return;
+    hapticSelection();
     setFeedback({ busy: true, ok: true });
     const result = await action(v.id);
-    setFeedback(result.ok ? null : result);
-  }
-  function confirmWithdrawSelf() {
+    if (result.ok) {
+      hapticSuccess();
+      setFeedback(null);
+    } else {
+      hapticError();
+      setFeedback(result);
+    }
+  }, [v]);
+
+  const handleCheckIn = useCallback(() => act(markAttendance), [act, markAttendance]);
+  const handleRegister = useCallback(() => act(registerForVihar), [act, registerForVihar]);
+
+  const confirmWithdrawSelf = useCallback(() => {
+    if (!v) return;
+    hapticSelection();
     Alert.alert(t('withdraw_title'), t('withdraw_confirm', { name: v.title }), [
       { text: t('cancel'), style: 'cancel' },
       {
@@ -467,293 +1080,443 @@ export function AdminViharManageScreen({ viharId, navigate, goBack }) {
         onPress: async () => {
           setFeedback({ busy: true, ok: true });
           const result = await withdrawRegistration(v.id);
-          setFeedback(result.ok ? { ok: true, message: t('withdrawn_msg') } : result);
+          if (result.ok) {
+            hapticSuccess();
+            setFeedback({ ok: true, message: t('withdrawn_msg') });
+          } else {
+            hapticError();
+            setFeedback(result);
+          }
         },
       },
     ]);
-  }
-  function confirmRemoveParticipant(p) {
-    Alert.alert(t('remove_participant_title'), t('remove_participant_confirm', { name: p.name }), [
+  }, [v, withdrawRegistration, t]);
+
+  const confirmRemoveParticipant = useCallback(person => {
+    if (!v) return;
+    hapticSelection();
+    Alert.alert(t('remove_participant_title'), t('remove_participant_confirm', { name: person.name }), [
       { text: t('cancel'), style: 'cancel' },
       {
         text: t('remove_participant_confirm_btn'),
         style: 'destructive',
         onPress: async () => {
           setFeedback({ busy: true, ok: true });
-          const result = await removeParticipant(v.id, p.id);
+          const result = await removeParticipant(v.id, person.id);
           setFeedback(null);
-          if (!result.ok) Alert.alert(t('remove_participant_title'), result.error);
+          if (result.ok) {
+            hapticSuccess();
+          } else {
+            hapticError();
+            Alert.alert(t('remove_participant_title'), result.error);
+          }
         },
       },
     ]);
-  }
-  return (
-    <Page title={t('manage_vihar_title')} goBack={goBack} right={<AdminChip />}>
-      <View style={s.card}>
-        <View style={s.viharTop}>
-          <Text style={s.viharTitle}>{v.title}</Text>
-          <View style={[s.statusChip, { backgroundColor: status.bg }]}>
-            <Text style={[s.statusChipText, { color: status.fg }]}>{t(status.labelKey)}</Text>
-          </View>
-        </View>
-        <Text style={s.meta}>{t('route_line', { start: v.startCity, dest: v.destination, km: totalKm })}</Text>
-        {!!sadhuLine && (
-          <ManageRow icon="person-outline" label={t('sadhu_section_title')} value={sadhuLine} />
-        )}
-        {!!sadhviLine && (
-          <ManageRow icon="flower-outline" label={t('sadhvi_section_title')} value={sadhviLine} />
-        )}
-        <ManageRow icon="calendar-outline" label={t('dates_word')} value={!v.endDate || v.startDate === v.endDate ? formatDate(v.startDate, language) : t('date_range', { start: formatDate(v.startDate, language), end: formatDate(v.endDate, language) })} />
-        <ManageRow icon="people-outline" label={t('organising_sangh_word')} value={sanghById(v.sanghId)?.name || v.sanghId} />
-        <ManageRow icon="time-outline" label={t('assembly_schedule_title')} value={assemblyText || t('schedule_tba')} />
-        <GoogleMapsButton vihar={v} />
-        <SecondaryButton icon="create-outline" title={t('edit_vihar')} onPress={() => navigate('edit', { vihar: v })} />
-      </View>
+  }, [v, removeParticipant, t]);
 
-      <View style={s.card}>
-        <Text style={s.heading} accessibilityRole="header">{t('your_participation_title')}</Text>
-        {isErrorMsg && <Text accessibilityRole="alert" style={s.error}>{feedback.error}</Text>}
-        {isOkMsg && <Text accessibilityLiveRegion="polite" style={s.feedbackOk}>{feedback.message}</Text>}
-        {ended ? (
-          <Text style={s.body}>{t('ended_body')}</Text>
-        ) : registered ? (
-          <>
-            <View style={s.youRow}>
-              <Ionicons accessible={false} name="checkmark-circle" size={24} color={COLORS.green} />
-              <Text style={s.youText}>
-                {isOrganiser
-                  ? t('organiser_auto_short')
-                  : t('you_registered_body')}
+  const routeSegments = v?.routeSegments || EMPTY_LIST;
+
+  const listData = useMemo(() => {
+    if (!v) return EMPTY_LIST;
+    const items = [
+      { type: 'header', key: 'header' },
+      { type: 'rosterHeader', key: 'rosterHeader', count: roster.length, isEmpty: roster.length === 0 },
+    ];
+    for (let i = 0; i < roster.length; i++) {
+      const person = roster[i];
+      const record = recordsMap.get(person.id);
+      items.push({
+        type: 'rosterRow',
+        key: `roster:${person.id}`,
+        person,
+        attended: !!record?.verified,
+        hasRecord: !!record,
+        isFirst: i === 0,
+        isLast: i === roster.length - 1,
+      });
+    }
+    items.push({
+      type: 'segmentHeader',
+      key: 'segmentHeader',
+      isEmpty: routeSegments.length === 0,
+    });
+    const collapsible = routeSegments.length > 1;
+    for (let i = 0; i < routeSegments.length; i++) {
+      const seg = routeSegments[i];
+      items.push({
+        type: 'segment',
+        key: `seg:${seg.day ?? i}:${i}`,
+        segment: seg,
+        index: i,
+        isFirst: i === 0,
+        isLast: i === routeSegments.length - 1,
+        collapsible,
+      });
+    }
+    items.push({ type: 'footer', key: 'footer' });
+    return items;
+  }, [v, roster, recordsMap, routeSegments]);
+
+  const listExtraData = useMemo(() => ({
+    feedback,
+    photoBusy,
+    photoNote,
+    deleting,
+    presentCount,
+    registered,
+    todayAttended,
+    hasVerifiedSelfAtt,
+    language,
+    userId: currentUser?.id,
+    userRole: currentUser?.role,
+  }), [
+    feedback,
+    photoBusy,
+    photoNote,
+    deleting,
+    presentCount,
+    registered,
+    todayAttended,
+    hasVerifiedSelfAtt,
+    language,
+    currentUser?.id,
+    currentUser?.role,
+  ]);
+
+  const contentStyle = useMemo(
+    () => ({ paddingHorizontal: hPad, paddingTop: 18, paddingBottom: 36 }),
+    [hPad],
+  );
+
+  const renderManageItem = useCallback(({ item }) => {
+    if (!v) return null;
+    switch (item.type) {
+      case 'header':
+        return (
+          <ManageHeader
+            v={v}
+            status={status}
+            active={active}
+            ended={ended}
+            sanghName={sanghName}
+            isOrganiser={isOrganiser}
+            registered={registered}
+            todayAttended={todayAttended}
+            hasVerifiedSelfAtt={hasVerifiedSelfAtt}
+            feedback={feedback}
+            onEdit={openEdit}
+            onCheckIn={handleCheckIn}
+            onRegister={handleRegister}
+            onWithdraw={confirmWithdrawSelf}
+          />
+        );
+      case 'rosterHeader':
+        return (
+          <View style={[s.cardTop, item.isEmpty && s.cardSolo]}>
+            <Text style={s.heading} accessibilityRole="header">{t('roster_title', { count: item.count })}</Text>
+            {active && (
+              <Text style={s.body} accessibilityLiveRegion="polite">
+                {t('present_total', { n: presentCount, total: item.count })}
               </Text>
-            </View>
-            {todayAttended ? (
-              <View style={s.youRow}>
-                <Ionicons accessible={false} name="calendar-outline" size={24} color={COLORS.green} />
-                <Text style={s.youText}>{t('today_verified_body')}</Text>
-              </View>
-            ) : statusKeyOf(v) !== 'active' ? (
-              <Text style={s.meta}>{t('checkin_opens_on', { date: formatDate(v.startDate, language) })}</Text>
-            ) : (
-              <PrimaryButton title={t('check_in_today_btn')} disabled={feedback?.busy} onPress={() => act(markAttendance)} />
             )}
-            {!isOrganiser && !hasVerifiedSelfAtt && (
-              <SecondaryButton danger icon="exit-outline" title={t('withdraw_btn')}
-                disabled={feedback?.busy} onPress={confirmWithdrawSelf} />
-            )}
-          </>
-        ) : (
-          <>
-            <Text style={s.body}>{t('not_on_roster_body')}</Text>
-            <PrimaryButton title={t('register_participant_btn')} disabled={feedback?.busy} onPress={() => act(registerForVihar)} />
-          </>
-        )}
-      </View>
-
-      <View style={s.card}>
-        <Text style={s.heading} accessibilityRole="header">{t('roster_title', { count: roster.length })}</Text>
-        {active && <Text style={s.body} accessibilityLiveRegion="polite">{t('present_total', { n: presentCount, total: roster.length })}</Text>}
-        {roster.length === 0 ? (
-          <Text style={s.body}>{t('no_roster_body')}</Text>
-        ) : roster.map((p, idx) => {
-          const record = records.get(p.id);
-          const attended = record?.verified;
-          const label = attended ? t(active ? 'present_today' : 'attended_word') : t(record ? 'awaiting_admin' : 'registered_status_word');
-          return (
-            <View key={p.id} style={[s.rosterItem, idx > 0 && s.rosterItemSep]}>
-              <Pressable accessibilityRole="button"
-                accessibilityLabel={`${p.name}, ${label}`}
-                onPress={() => navigate('member', { userId: p.id })}
-                style={({ pressed }) => [s.rosterRow, pressed && s.pressed]}>
-                <Avatar name={p.name} size={48} color={COLORS.primaryDeep} />
-                <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                  <Text style={s.rowTitle}>
-                    {p.name}{v.createdBy === p.id ? ` · ${t('organiser_word')}` : ''}{p.id === currentUser.id ? ` · ${t('you_suffix')}` : ''}
-                  </Text>
-                  {!!p.city && <Text style={s.meta}>{p.city}</Text>}
-                  <Text style={attended ? s.youText : s.meta}>{label}</Text>
-                </View>
-                <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.primaryDeep} />
-              </Pressable>
-              {active && (attended
-                ? <SecondaryButton title={t('undo_present')} accessibilityLabel={t('undo_present') + ' · ' + p.name}
-                    disabled={feedback?.busy} onPress={() => updateAttendance(p, false)} />
-                : <PrimaryButton title={t('mark_present')} accessibilityLabel={t('mark_present') + ' · ' + p.name}
-                    disabled={feedback?.busy} onPress={() => updateAttendance(p, true)} />)}
-              {!ended && v.createdBy !== p.id && (
-                <SecondaryButton danger icon="person-remove-outline" title={t('remove_participant_btn')}
-                  accessibilityLabel={t('remove_participant_btn') + ' · ' + p.name}
-                  disabled={feedback?.busy} onPress={() => confirmRemoveParticipant(p)} />
-              )}
-            </View>
-          );
-        })}
-      </View>
-
-      <View style={s.card}>
-        <Text style={s.heading} accessibilityRole="header">{t('route_by_day_title')}</Text>
-        {(v.routeSegments || []).length === 0 ? (
-          <Text style={s.body}>{t('route_tba_body')}</Text>
-        ) : (v.routeSegments || []).map((r, idx) => (
-          <View key={r.day ?? idx} style={[s.segmentBlock, idx > 0 && s.segmentDivider]}>
-            <View style={s.segment}>
-              <View style={s.dayDot}><Text style={s.dayText}>{r.day}</Text></View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={s.rowTitle}>{t('route_from_to', { from: r.from, to: r.to })}</Text>
-                <Text style={s.meta}>{t('day_km', { day: r.day, km: r.km })}</Text>
-              </View>
-            </View>
-            <RoutePreview
-              pins={r.pins}
-              from={r.from}
-              to={r.to}
-              dayNumber={r.day}
-              showDirections={true}
-              showDistanceCaption={false}
-              collapsible={(v.routeSegments || []).length > 2}
-              defaultExpanded={idx === 0}
-            />
+            {item.isEmpty && <Text style={s.body}>{t('no_roster_body')}</Text>}
           </View>
-        ))}
-        {!!v.routeNote && <Text style={s.meta}>{v.routeNote}</Text>}
-      </View>
+        );
+      case 'rosterRow':
+        return (
+          <RosterItem
+            person={item.person}
+            isOrganiser={v.createdBy === item.person.id}
+            isMe={item.person.id === currentUser?.id}
+            active={active}
+            ended={ended}
+            attended={item.attended}
+            hasRecord={item.hasRecord}
+            busy={!!feedback?.busy}
+            isFirst={item.isFirst}
+            isLast={item.isLast}
+            onOpenMember={openMember}
+            onToggleAttendance={updateAttendance}
+            onRemove={confirmRemoveParticipant}
+          />
+        );
+      case 'segmentHeader':
+        return (
+          <View style={[s.cardTop, item.isEmpty && s.cardSolo]}>
+            <Text style={s.heading} accessibilityRole="header">{t('route_by_day_title')}</Text>
+            {item.isEmpty && <Text style={s.body}>{t('route_tba_body')}</Text>}
+            {item.isEmpty && !!v.routeNote && <Text style={s.meta}>{v.routeNote}</Text>}
+          </View>
+        );
+      case 'segment':
+        return (
+          <SegmentRow
+            segment={item.segment}
+            index={item.index}
+            isFirst={item.isFirst}
+            isLast={item.isLast}
+            collapsible={item.collapsible}
+            routeNote={v.routeNote}
+          />
+        );
+      case 'footer':
+        return (
+          <ManageFooter
+            hasPhoto={!!v.photoVersion}
+            groupPhotoSource={groupPhotoSource}
+            photoBusy={photoBusy}
+            photoNote={photoNote}
+            canDelete={currentUser?.role === 'Super Admin'}
+            deleteDisabled={deleting || !!feedback?.busy}
+            onAddPhoto={addGroupPhoto}
+            onRemovePhoto={confirmRemovePhoto}
+            onOpenPoster={openPoster}
+            onDelete={confirmDelete}
+          />
+        );
+      default:
+        return null;
+    }
+  }, [
+    v,
+    status,
+    active,
+    ended,
+    sanghName,
+    isOrganiser,
+    registered,
+    todayAttended,
+    hasVerifiedSelfAtt,
+    feedback,
+    openEdit,
+    handleCheckIn,
+    handleRegister,
+    confirmWithdrawSelf,
+    presentCount,
+    currentUser?.id,
+    currentUser?.role,
+    openMember,
+    updateAttendance,
+    confirmRemoveParticipant,
+    groupPhotoSource,
+    photoBusy,
+    photoNote,
+    deleting,
+    addGroupPhoto,
+    confirmRemovePhoto,
+    openPoster,
+    confirmDelete,
+    t,
+  ]);
 
-      <View style={s.card}>
-        <Text style={s.heading} accessibilityRole="header">{t('group_photo_title')}</Text>
-        {v.photoVersion ? (
-          <AuthedImage source={photoSource(v.id, v.photoVersion)} style={s.photo}
-            accessibilityLabel={t('group_photo_title')} />
-        ) : (
-          <Text style={s.body}>{t('group_photo_empty')}</Text>
-        )}
-        <Text style={s.meta}>{t('group_photo_hint')}</Text>
-        {!!photoNote && <Text accessibilityLiveRegion="polite" style={s.youText}>{photoNote}</Text>}
-        <PrimaryButton icon="image-outline" title={photoBusy ? t('uploading') : v.photoVersion ? t('group_photo_change') : t('group_photo_add')}
-          disabled={photoBusy} onPress={addGroupPhoto} />
-        {!!v.photoVersion && (
-          <SecondaryButton danger icon="trash-outline" title={t('group_photo_remove')}
-            disabled={photoBusy} onPress={confirmRemovePhoto} />
-        )}
-      </View>
+  if (!v) {
+    return (
+      <Page title={t('manage_vihar_title')} goBack={goBack}>
+        <EmptyState icon="footsteps-outline" title={t('vihar_not_found_title')} body={t('vihar_not_found_admin_body')} />
+      </Page>
+    );
+  }
 
-      <View style={s.card}>
-        <Text style={s.heading} accessibilityRole="header">{t('poster_card_title')}</Text>
-        <Text style={s.body}>{t('poster_hint')}</Text>
-        <PrimaryButton icon="download-outline" title={t('poster_download')} onPress={() => setPosterOpen(true)} />
-      </View>
+  return (
+    <ListPage title={t('manage_vihar_title')} goBack={goBack} right={ADMIN_CHIP} padded={false}>
+      <FlashList
+        data={listData}
+        keyExtractor={keyExtractorManageItem}
+        getItemType={getManageItemType}
+        renderItem={renderManageItem}
+        extraData={listExtraData}
+        contentContainerStyle={contentStyle}
+      />
 
       <PosterSheet
         visible={posterOpen}
-        onClose={() => setPosterOpen(false)}
-        poster={posterOpen ? posterFor(v) : null}
-        photoSource={posterOpen && v.photoVersion ? photoSource(v.id, v.photoVersion) : null}
+        onClose={closePoster}
+        poster={posterData}
+        photoSource={posterPhotoSource}
       />
-
-      {currentUser.role === 'Super Admin' && (
-        <SecondaryButton danger icon="trash-outline" title={t('delete_vihar')}
-          disabled={deleting || feedback?.busy} onPress={confirmDelete} />
-      )}
-    </Page>
+    </ListPage>
   );
 }
-
-const ADMIN_TABS = [
-  { key: 'dashboard', labelKey: 'admin_tab_dashboard', icon: 'home-outline', iconActive: 'home' },
-  { key: 'vihars', labelKey: 'admin_tab_vihars', icon: 'footsteps-outline', iconActive: 'footsteps' },
-  { key: 'add', labelKey: 'admin_tab_add', icon: 'add-circle-outline', iconActive: 'add-circle' },
-  { key: 'people', labelKey: 'tab_people_word', icon: 'people-outline', iconActive: 'people' },
-  { key: 'me', labelKey: 'admin_word', icon: 'shield-outline', iconActive: 'shield-checkmark' },
-];
-
-const ADMIN_STACK = ['manage', 'edit', 'member', 'attendance', 'notifications', 'saints', 'sevaks', 'history', 'top3', 'editProfile'];
 
 export function AdminShell() {
   const [tab, setTab] = useState('dashboard');
   const [draft, setDraft] = useState(0);
   const [stack, setStack] = useState([]);
   const [profileSaved, setProfileSaved] = useState(false);
-  const navigate = (name, params = {}) => {
-    if (ADMIN_TABS.some(t => t.key === name)) {
+
+  const navRef = useRef({ stackLength: 0, tab: 'dashboard' });
+  navRef.current = { stackLength: stack.length, tab };
+
+  const navigate = useCallback((name, params = {}) => {
+    if (ADMIN_TAB_SET.has(name)) {
       if (name !== 'me') setProfileSaved(false);
       setTab(name);
       setStack([]);
-    } else if (ADMIN_STACK.includes(name)) {
+    } else if (ADMIN_STACK_SET.has(name)) {
       setProfileSaved(false);
-      setStack((st) => [...st, { name, params }]);
+      setStack(st => [...st, { name, params }]);
     } else {
       setProfileSaved(false);
       setTab('dashboard');
       setStack([]);
     }
-  };
-  const goBack = () => setStack((st) => st.slice(0, -1));
+  }, []);
 
+  const goBack = useCallback(() => setStack(st => st.slice(0, -1)), []);
+
+  const select = useCallback(key => {
+    if (key !== 'me') setProfileSaved(false);
+    setTab(key);
+    setStack([]);
+  }, []);
+
+  const onClearNotice = useCallback(() => setProfileSaved(false), []);
+  const goDashboard = useCallback(() => setTab('dashboard'), []);
+
+  const handlePublished = useCallback(viharId => {
+    setDraft(n => n + 1);
+    setTab('vihars');
+    setStack([{ name: 'manage', params: { viharId } }]);
+  }, []);
+
+  const handleProfileSaved = useCallback(() => {
+    setProfileSaved(true);
+    setStack(st => st.slice(0, -1));
+  }, []);
+
+  // Registered once on mount so child screen BackHandlers (PublishScreen step
+  // back, EditProfileScreen saving lock) stay above this listener in LIFO order.
   useEffect(() => {
-    if (!stack.length) return;
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-      setStack(st => st.slice(0, -1));
-      return true;
+      if (navRef.current.stackLength > 0) {
+        setStack(st => st.slice(0, -1));
+        return true;
+      }
+      if (navRef.current.tab !== 'dashboard') {
+        setProfileSaved(false);
+        setTab('dashboard');
+        return true;
+      }
+      return false;
     });
     return () => subscription.remove();
-  }, [stack.length]);
+  }, []);
 
   const current = stack[stack.length - 1];
+  const hasStack = stack.length > 0;
 
-  const renderTab = (key = tab) => {
+  const renderTab = useCallback((key = tab) => {
     switch (key) {
-      case 'vihars': return <AdminViharsScreen navigate={navigate} />;
-      case 'add': return (
-        <PublishScreen key={draft} active={tab === 'add' && !current} goBack={() => setTab('dashboard')} onPublished={viharId => {
-          setDraft(n => n + 1);
-          setTab('vihars');
-          setStack([{ name: 'manage', params: { viharId } }]);
-        }} />
-      );
-      case 'people': return <AdminPeopleScreen navigate={navigate} />;
-      case 'me': return <ProfileScreen admin right={<AdminChip />} navigate={navigate} savedNotice={profileSaved} onClearNotice={() => setProfileSaved(false)} />;
-      default: return <AdminDashboardScreen navigate={navigate} />;
+      case 'vihars':
+        return <AdminViharsScreen navigate={navigate} />;
+      case 'add':
+        return (
+          <PublishScreen
+            key={draft}
+            active={tab === 'add' && !hasStack}
+            goBack={goDashboard}
+            onPublished={handlePublished}
+          />
+        );
+      case 'people':
+        return <AdminPeopleScreen navigate={navigate} />;
+      case 'me':
+        return (
+          <ProfileScreen
+            admin
+            right={ADMIN_CHIP}
+            navigate={navigate}
+            savedNotice={profileSaved}
+            onClearNotice={onClearNotice}
+          />
+        );
+      default:
+        return <AdminDashboardScreen navigate={navigate} />;
     }
-  };
+  }, [tab, draft, hasStack, profileSaved, navigate, goDashboard, handlePublished, onClearNotice]);
 
   const renderStack = () => {
     const p = current.params || {};
     switch (current.name) {
       case 'edit': return <PublishScreen key={p.vihar?.id} active initial={p.vihar} goBack={goBack} onPublished={goBack} />;
-      case 'manage': return <AdminViharManageScreen viharId={p.viharId} navigate={navigate} goBack={goBack} />;
-      case 'member': return <MemberScreen userId={p.userId} goBack={goBack} navigate={navigate} />;
+      case 'manage': return <AdminViharManageScreen key={p.viharId} viharId={p.viharId} navigate={navigate} goBack={goBack} />;
+      case 'member': return <MemberScreen key={p.userId} userId={p.userId} goBack={goBack} navigate={navigate} />;
       case 'attendance': return <AttendanceScreen goBack={goBack} navigate={navigate} />;
       case 'notifications': return <NotificationsScreen goBack={goBack} />;
       case 'saints': return <SaintsScreen goBack={goBack} />;
       case 'sevaks': return <SevaksScreen goBack={goBack} />;
       case 'history': return <HistoryScreen goBack={goBack} />;
       case 'top3': return <Top3Screen goBack={goBack} />;
-      case 'editProfile': return <EditProfileScreen right={<AdminChip />} goBack={goBack} onSaved={() => { setProfileSaved(true); goBack(); }} />;
+      case 'editProfile': return <EditProfileScreen right={ADMIN_CHIP} goBack={goBack} onSaved={handleProfileSaved} />;
       default: return renderTab();
     }
   };
 
   return (
-    <TabShell tabs={ADMIN_TABS} active={tab} renderTab={renderTab} select={key => { if (key !== 'me') setProfileSaved(false); setTab(key); setStack([]); }}>
+    <TabShell tabs={ADMIN_TABS} active={tab} renderTab={renderTab} select={select}>
       {current ? renderStack() : null}
     </TabShell>
   );
 }
 
 const s = StyleSheet.create({
+  listFlex: { flex: 1 },
+  listGap: { height: 18 },
+  listHeaderBlock: { gap: 18, marginBottom: 18 },
+  listCountHeading: { marginBottom: 14 },
+  searchBarWrap: { paddingTop: 14, gap: 12 },
+  sectionStack: { gap: 18, marginBottom: 18 },
+  footerStack: { gap: 18 },
+  flexCol: { flex: 1, minWidth: 0 },
+  memberInfo: { flex: 1, minWidth: 0, gap: 3 },
+  rosterInfo: { flex: 1, minWidth: 0, gap: 2 },
   card: { padding: 18, borderRadius: 12, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, gap: 10 },
+  cardTop: {
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 10,
+    borderTopLeftRadius: 12,
+    borderTopRightRadius: 12,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    borderColor: COLORS.border,
+    gap: 10,
+  },
+  cardSolo: {
+    paddingBottom: 18,
+    borderBottomWidth: 1,
+    borderBottomLeftRadius: 12,
+    borderBottomRightRadius: 12,
+    marginBottom: 18,
+  },
+  cardSlice: {
+    backgroundColor: COLORS.card,
+    borderLeftWidth: 1,
+    borderRightWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 18,
+    paddingVertical: 6,
+  },
+  cardBottom: {
+    borderBottomWidth: 1,
+    borderBottomLeftRadius: 12,
+    borderBottomRightRadius: 12,
+    paddingBottom: 18,
+    marginBottom: 18,
+  },
   heroCard: { padding: 18, borderRadius: 12, backgroundColor: COLORS.creamLight, borderWidth: 1, borderColor: COLORS.border, gap: 12 },
   heroTitle: { fontFamily: FONTS.display, fontSize: 28, lineHeight: 34, color: COLORS.ink },
   heading: { fontFamily: FONTS.display, fontSize: 23, lineHeight: 29, color: COLORS.ink },
   sectionTitleSmall: { fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: COLORS.primaryDeep },
-  title: { fontFamily: FONTS.bold, fontSize: 20, lineHeight: 26, color: COLORS.ink, flexShrink: 1 },
   rowTitle: { fontFamily: FONTS.bold, fontSize: 18, lineHeight: 24, color: COLORS.ink, flexShrink: 1 },
   body: { fontFamily: FONTS.regular, fontSize: 18, lineHeight: 26, color: COLORS.muted },
   meta: { fontFamily: FONTS.regular, fontSize: 16, lineHeight: 22, color: COLORS.muted },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  pressed: { opacity: 0.7 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border, borderRadius: 999, paddingVertical: 6, paddingHorizontal: 12 },
   chipText: { fontFamily: FONTS.bold, fontSize: 14, lineHeight: 18, color: COLORS.primaryDeep },
   statsRow: { flexDirection: 'row', gap: 8 },
-  actionIcon: { width: 48, height: 48, borderRadius: 8, backgroundColor: COLORS.cream, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' },
   viharTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
   viharTitle: { flex: 1, minWidth: 0, fontFamily: FONTS.display, fontSize: 22, lineHeight: 28, color: COLORS.ink },
   sadhuMetaRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 7 },
@@ -764,7 +1527,8 @@ const s = StyleSheet.create({
   youRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   youText: { flex: 1, minWidth: 0, fontFamily: FONTS.bold, fontSize: 16, lineHeight: 22, color: COLORS.green },
   switch: { flexDirection: 'row', gap: 8 },
-  option: { flex: 1, justifyContent: 'center', minHeight: 56, borderRadius: 8, padding: 8, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },
+  optionWrap: { flex: 1, minWidth: 0 },
+  option: { justifyContent: 'center', minHeight: 56, borderRadius: 8, padding: 8, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },
   selected: { backgroundColor: COLORS.primaryDeep, borderColor: COLORS.primaryDeep },
   choice: { fontFamily: FONTS.bold, textAlign: 'center', fontSize: 15, lineHeight: 20, color: COLORS.ink },
   on: { color: '#FFFFFF' },
@@ -774,6 +1538,7 @@ const s = StyleSheet.create({
   manageValue: { fontFamily: FONTS.bold, fontSize: 17, lineHeight: 23, color: COLORS.ink },
   rosterItem: { gap: 8 },
   rosterItemSep: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 12, marginTop: 4 },
+  rosterRowTouch: { width: '100%' },
   rosterRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 60, paddingVertical: 6 },
   segmentBlock: { gap: 8 },
   segmentDivider: { borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 12 },
@@ -782,7 +1547,5 @@ const s = StyleSheet.create({
   dayText: { color: '#FFFFFF', fontFamily: FONTS.bold, fontSize: 17 },
   error: { fontFamily: FONTS.bold, color: COLORS.red, fontSize: 16, lineHeight: 22 },
   feedbackOk: { fontFamily: FONTS.medium, fontSize: 16, lineHeight: 22, color: COLORS.green, backgroundColor: COLORS.greenBg, padding: 12, borderRadius: 10 },
-  badgeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  listCard: { backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 12, paddingHorizontal: 18 },
   photo: { width: '100%', aspectRatio: 4 / 3, borderRadius: 12, backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border },
 });

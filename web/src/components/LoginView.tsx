@@ -16,7 +16,7 @@ function normalizeMobile(raw: string): string {
   return digits.slice(0, 10);
 }
 
-export default function LoginView() {
+export default function LoginView({ onPrefetchConsole }: { onPrefetchConsole?: () => void }) {
   const { start } = useSession();
   const queryClient = useQueryClient();
   const [form, setForm] = useState({ mobile: '', password: '' });
@@ -24,6 +24,13 @@ export default function LoginView() {
   const [showPassword, setShowPassword] = useState(false);
   const mobileRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const prefetchedRef = useRef(false);
+
+  const prefetchOnce = () => {
+    if (prefetchedRef.current) return;
+    prefetchedRef.current = true;
+    onPrefetchConsole?.();
+  };
 
   const mutation = useMutation({
     mutationFn: api.login,
@@ -42,6 +49,7 @@ export default function LoginView() {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    prefetchOnce();
     const result = credentialsSchema.safeParse(form);
     if (!result.success) {
       const next: FieldErrors = {};
@@ -74,7 +82,7 @@ export default function LoginView() {
       </a>
       <header className="mx-auto flex w-full max-w-6xl items-center justify-between gap-4 px-4 py-5 sm:px-5">
         <Brand />
-        <span className="rounded-full border border-line bg-white/70 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.14em] text-brand-deep">
+        <span className="shrink-0 rounded-full border border-line bg-white/70 px-3 py-1 text-[11px] font-bold uppercase tracking-[0.14em] text-brand-deep">
           Browser console
         </span>
       </header>
@@ -111,6 +119,7 @@ export default function LoginView() {
                       autoComplete="tel-national"
                       maxLength={16}
                       value={form.mobile}
+                      onFocus={prefetchOnce}
                       onChange={event => update('mobile', normalizeMobile(event.target.value))}
                       aria-invalid={Boolean(errors.mobile)}
                       aria-describedby={errors.mobile ? 'mobile-error' : undefined}
@@ -137,6 +146,7 @@ export default function LoginView() {
                       type={showPassword ? 'text' : 'password'}
                       autoComplete="current-password"
                       value={form.password}
+                      onFocus={prefetchOnce}
                       onChange={event => update('password', event.target.value)}
                       aria-invalid={Boolean(errors.password)}
                       aria-describedby={errors.password ? 'password-error' : undefined}
@@ -148,7 +158,7 @@ export default function LoginView() {
                       onClick={() => setShowPassword(current => !current)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
                       aria-pressed={showPassword}
-                      className="absolute inset-y-0 right-1 my-auto inline-flex min-h-10 min-w-11 items-center justify-center rounded-lg px-2.5 text-[11px] font-bold uppercase tracking-wider text-brand-deep transition hover:bg-cream-deep sm:min-h-8"
+                      className="btn-press absolute inset-y-0 right-1 my-auto inline-flex min-h-10 min-w-11 items-center justify-center rounded-lg px-2.5 text-[11px] font-bold uppercase tracking-wider text-brand-deep hover:bg-cream-deep sm:min-h-8"
                     >
                       {showPassword ? 'Hide' : 'Show'}
                     </button>
@@ -163,14 +173,15 @@ export default function LoginView() {
                 {apiError && (
                   <p role="alert" className="flex items-start gap-2 rounded-lg bg-red-bg px-3 py-2.5 text-[12.5px] font-medium leading-snug text-red">
                     <AlertIcon className="mt-px size-3.5 shrink-0" />
-                    {apiError}
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{apiError}</span>
                   </p>
                 )}
 
                 <button
                   type="submit"
                   disabled={mutation.isPending}
-                  className="mt-1 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand-deep px-4 py-2.5 text-sm font-semibold text-white shadow-[0_12px_26px_-14px_rgba(204,58,5,0.9)] transition hover:bg-ink disabled:cursor-not-allowed disabled:opacity-60"
+                  onPointerEnter={prefetchOnce}
+                  className="btn-press mt-1 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand-deep px-4 py-2.5 text-sm font-semibold text-white shadow-[0_12px_26px_-14px_rgba(204,58,5,0.9)] hover:bg-ink disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {mutation.isPending ? 'Signing in…' : 'Sign in'}
                 </button>

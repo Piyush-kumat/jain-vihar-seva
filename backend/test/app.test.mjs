@@ -1,17 +1,28 @@
 import { pbkdf2Sync } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.mjs';
 import { day } from '../src/rules.mjs';
 import { regions } from '../../src/data/regions.mjs';
 
+const MIGRATIONS_DIR = new URL('../migrations/', import.meta.url);
+const ALL_MIGRATIONS = readdirSync(MIGRATIONS_DIR)
+  .filter(file => file.endsWith('.sql'))
+  .sort();
+
+function applyMigrations(db) {
+  for (const file of ALL_MIGRATIONS) {
+    db.exec(readFileSync(new URL(file, MIGRATIONS_DIR), 'utf8'));
+  }
+}
+
 test('D1 signup, sign-out, sign-in, publishing, registration and check-in', async t => {
   assert.equal(new Set(regions).size,36);
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  applyMigrations(db);
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -106,7 +117,7 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
 test('admin attendance marking and saint approval', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  applyMigrations(db);
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -203,7 +214,7 @@ test('admin attendance marking and saint approval', async t => {
 test('group photo: admin only, stored once, served to members, removable', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  applyMigrations(db);
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -296,7 +307,7 @@ test('group photo: admin only, stored once, served to members, removable', async
 test('member self-withdraw and admin participant removal', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  applyMigrations(db);
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -461,7 +472,7 @@ test('member self-withdraw and admin participant removal', async t => {
 test('signed-in users can edit profile details, mobile number and password', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  applyMigrations(db);
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -568,7 +579,7 @@ test('signed-in users can edit profile details, mobile number and password', asy
 test('group photo: GET /photo returns exact binary bytes when D1 returns BLOB as plain JS Array', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
+  applyMigrations(db);
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const toD1Row = row => {
     if (!row || typeof row !== 'object') return row;
@@ -659,9 +670,7 @@ test('group photo: GET /photo returns exact binary bytes when D1 returns BLOB as
 test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy compatibility', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
-  for (const name of ['0001_initial','0002_vihar_hub','0003_profile','0004_better_auth','0005_vihar_photo','0006_geo_cache','0007_vihar_sadhu_slot','0008_vihar_sadhvi']) {
-    db.exec(readFileSync(new URL('../migrations/'+name+'.sql', import.meta.url),'utf8'));
-  }
+  applyMigrations(db);
   const BETTER_AUTH_SECRET = crypto.randomUUID();
   const DB = {
     exec: sql => db.exec(sql), dump() {},
@@ -860,4 +869,372 @@ test('Vihar Sadhu / Sadhvi details, start session slot, validation and legacy co
   assert.throws(() => db.prepare('UPDATE vihars SET sadhvi_count=501 WHERE id=?').run(created.id));
   assert.throws(() => db.prepare("UPDATE vihars SET start_slot='midnight' WHERE id=?").run(created.id));
   assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+
+function createInstrumentedHarness(t) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  applyMigrations(db);
+  const BETTER_AUTH_SECRET = crypto.randomUUID();
+  const queries = [];
+  const DB = {
+    exec: sql => db.exec(sql),
+    dump() {},
+    prepare(query) {
+      const stmt = db.prepare(query);
+      let args = [];
+      return {
+        bind(...values) { args = values; return this; },
+        first: () => { queries.push(query); return stmt.get(...args); },
+        run: () => { queries.push(query); return stmt.run(...args); },
+        all: () => { queries.push(query); return { results: stmt.all(...args), meta: { changes: 1 } }; },
+      };
+    },
+    batch(stmts) {
+      db.exec('BEGIN');
+      try { const rows = stmts.map(x => x.all()); db.exec('COMMIT'); return rows; }
+      catch (e) { db.exec('ROLLBACK'); throw e; }
+    },
+  };
+  return { db, DB, BETTER_AUTH_SECRET, queries };
+}
+
+test('GET /photo If-None-Match 304, /state ETag isolation, zero BLOB read on 304, and Cache-Control with/without ?v=', async t => {
+  const { db, DB, BETTER_AUTH_SECRET, queries } = createInstrumentedHarness(t);
+  const env = { DB, BETTER_AUTH_SECRET };
+
+  const signupRes = await worker.fetch(new Request('https://local/signup', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Photo Owner', mobile: '9000000070', city: 'Pune', state: 'Maharashtra', password: 'Six!42' }),
+  }), env);
+  assert.equal(signupRes.status, 200);
+  const admin = await signupRes.json();
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+
+  const viharRes = await worker.fetch(new Request('https://local/vihars', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin.token },
+    body: JSON.stringify({
+      title: 'Photo Cache Walk',
+      schedule: '6:00 AM',
+      startDate: day(),
+      endDate: day(),
+      sanghId: 'SANGH001',
+      startCity: 'Pune',
+      routeSegments: [{ to: 'Temple', km: 2 }],
+    }),
+  }), env);
+  assert.equal(viharRes.status, 200);
+  const created = await viharRes.json();
+
+  const jpeg = Uint8Array.from(Buffer.alloc(2048, 0xCC));
+  const dataUrl = 'data:image/jpeg;base64,' + Buffer.from(jpeg).toString('base64');
+  const uploadRes = await worker.fetch(new Request('https://local/vihars/photo', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin.token },
+    body: JSON.stringify({ viharId: created.id, dataUrl }),
+  }), env);
+  assert.equal(uploadRes.status, 200);
+  const uploaded = await uploadRes.json();
+  const photoVersion = uploaded.state.vihars[0].photoVersion;
+  assert.ok(photoVersion);
+
+  const stateRes = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + admin.token },
+  }), env);
+  assert.equal(stateRes.status, 200);
+  const stateEtag = stateRes.headers.get('etag');
+  assert.ok(stateEtag);
+
+  // 1. Without ?v= -> Cache-Control: private, no-cache; Vary: Authorization; nosniff; Server-Timing
+  const unversioned = await worker.fetch(new Request('https://local/photo?viharId=' + encodeURIComponent(created.id), {
+    headers: { Authorization: 'Bearer ' + admin.token },
+  }), env);
+  assert.equal(unversioned.status, 200);
+  assert.equal(unversioned.headers.get('cache-control'), 'private, no-cache');
+  assert.equal(unversioned.headers.get('vary'), 'Authorization');
+  assert.equal(unversioned.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(unversioned.headers.get('server-timing') || '', /auth;dur=[\d.]+,\s*db;dur=[\d.]+,\s*total;dur=[\d.]+/);
+  const photoEtag = unversioned.headers.get('etag');
+  assert.equal(photoEtag, '"' + photoVersion + '"');
+  assert.notEqual(photoEtag, stateEtag);
+  assert.deepEqual(new Uint8Array(await unversioned.arrayBuffer()), jpeg);
+
+  // 2. With ?v= -> Cache-Control: private, max-age=604800, immutable
+  const versioned = await worker.fetch(new Request(
+    `https://local/photo?viharId=${encodeURIComponent(created.id)}&v=${encodeURIComponent(photoVersion)}`,
+    { headers: { Authorization: 'Bearer ' + admin.token } },
+  ), env);
+  assert.equal(versioned.status, 200);
+  assert.equal(versioned.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  assert.equal(versioned.headers.get('vary'), 'Authorization');
+  await versioned.arrayBuffer();
+
+  // 3. Sending /state's ETag to /photo MUST NOT falsely return 304
+  const stateTagOnPhoto = await worker.fetch(new Request('https://local/photo?viharId=' + encodeURIComponent(created.id), {
+    headers: { Authorization: 'Bearer ' + admin.token, 'If-None-Match': stateEtag },
+  }), env);
+  assert.equal(stateTagOnPhoto.status, 200);
+  assert.equal(stateTagOnPhoto.headers.get('etag'), photoEtag);
+  assert.deepEqual(new Uint8Array(await stateTagOnPhoto.arrayBuffer()), jpeg);
+
+  // 4. Sending /photo's ETag returns 304 Not Modified with ZERO BLOB bytes read
+  queries.length = 0;
+  const hit304 = await worker.fetch(new Request(
+    `https://local/photo?viharId=${encodeURIComponent(created.id)}&v=${encodeURIComponent(photoVersion)}`,
+    { headers: { Authorization: 'Bearer ' + admin.token, 'If-None-Match': photoEtag } },
+  ), env);
+  assert.equal(hit304.status, 304);
+  assert.equal(hit304.headers.get('etag'), photoEtag);
+  assert.equal(hit304.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  assert.equal(hit304.headers.get('vary'), 'Authorization');
+  assert.equal(hit304.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(hit304.headers.get('server-timing') || '', /auth;dur=[\d.]+,\s*db;dur=[\d.]+,\s*total;dur=[\d.]+/);
+  assert.equal((await hit304.arrayBuffer()).byteLength, 0);
+  assert.equal(queries.some(q => /\bbytes\b/i.test(q)), false, '304 probe must never select BLOB bytes');
+
+  // 5. RFC 9110 If-None-Match variants: weak W/, comma-separated list, and "*"
+  for (const inm of [`W/${photoEtag}`, `"stale-1", ${photoEtag}, "stale-2"`, '*']) {
+    const res = await worker.fetch(new Request('https://local/photo?viharId=' + encodeURIComponent(created.id), {
+      headers: { Authorization: 'Bearer ' + admin.token, 'If-None-Match': inm },
+    }), env);
+    assert.equal(res.status, 304, `Expected 304 for If-None-Match: ${inm}`);
+    assert.equal(res.headers.get('cache-control'), 'private, no-cache');
+    assert.equal(res.headers.get('vary'), 'Authorization');
+  }
+
+  // 6. If-None-Match on a Vihar without a photo still returns 404
+  const missingRes = await worker.fetch(new Request('https://local/photo?viharId=missing', {
+    headers: { Authorization: 'Bearer ' + admin.token, 'If-None-Match': '*' },
+  }), env);
+  assert.equal(missingRes.status, 404);
+});
+
+test('headers, post-mutation ETag, CORS allowlist, 405 Allow, streaming body limit, and non-string routeNote', async t => {
+  const { db, DB, BETTER_AUTH_SECRET } = createInstrumentedHarness(t);
+  const env = { DB, BETTER_AUTH_SECRET };
+
+  // 1. GET /health headers & no wildcard CORS when CORS_ORIGINS is unset
+  const health = await worker.fetch(new Request('https://local/health', {
+    headers: { Origin: 'https://app.example.com' },
+  }), env);
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(health.headers.get('server-timing') || '', /auth;dur=[\d.]+,\s*db;dur=[\d.]+,\s*total;dur=[\d.]+/);
+  assert.equal(health.headers.get('access-control-allow-origin'), null);
+
+  // 2. CORS allowlist when CORS_ORIGINS is configured
+  const corsEnv = { ...env, CORS_ORIGINS: 'https://app.example.com, https://admin.example.com' };
+  const preflightOk = await worker.fetch(new Request('https://local/state', {
+    method: 'OPTIONS',
+    headers: {
+      Origin: 'https://app.example.com',
+      'Access-Control-Request-Method': 'GET',
+      'Access-Control-Request-Headers': 'Authorization, If-None-Match',
+    },
+  }), corsEnv);
+  assert.equal(preflightOk.status, 204);
+  assert.equal(preflightOk.headers.get('access-control-allow-origin'), 'https://app.example.com');
+  assert.match(preflightOk.headers.get('access-control-allow-methods') || '', /GET.*POST.*OPTIONS/);
+  assert.match(preflightOk.headers.get('access-control-allow-headers') || '', /Authorization.*Content-Type.*If-None-Match/);
+  assert.match(preflightOk.headers.get('access-control-expose-headers') || '', /ETag.*Server-Timing/);
+  assert.equal(preflightOk.headers.get('x-content-type-options'), 'nosniff');
+
+  const disallowedOrigin = await worker.fetch(new Request('https://local/health', {
+    headers: { Origin: 'https://evil.example.com' },
+  }), corsEnv);
+  assert.equal(disallowedOrigin.status, 200);
+  assert.equal(disallowedOrigin.headers.get('access-control-allow-origin'), null);
+
+  // 3. 405 Method Not Allowed + Allow header BEFORE auth/body parsing
+  for (const [path, method, expectedAllow] of [
+    ['/state', 'POST', 'GET'],
+    ['/photo', 'POST', 'GET'],
+    ['/health', 'POST', 'GET'],
+    ['/vihars', 'GET', 'POST'],
+    ['/login', 'GET', 'POST'],
+  ]) {
+    const res = await worker.fetch(new Request('https://local' + path, { method }), env);
+    assert.equal(res.status, 405, `${method} ${path} should be 405`);
+    assert.equal(res.headers.get('allow'), expectedAllow);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    assert.deepEqual(await res.json(), { error: 'Method not allowed.' });
+  }
+
+  // 4. Post-mutation ETag on /signup and /vihars immediately produces 304 on GET /state
+  const signupRes = await worker.fetch(new Request('https://local/signup', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Header Admin', mobile: '9000000080', city: 'Pune', state: 'Maharashtra', password: 'Six!42' }),
+  }), env);
+  assert.equal(signupRes.status, 200);
+  const signupTag = signupRes.headers.get('etag');
+  assert.ok(signupTag, 'POST /signup should emit post-write ETag');
+  const admin = await signupRes.json();
+
+  const immediate304 = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + admin.token, 'If-None-Match': signupTag },
+  }), env);
+  assert.equal(immediate304.status, 304);
+  assert.equal(immediate304.headers.get('etag'), signupTag);
+  assert.equal(immediate304.headers.get('vary'), 'Authorization');
+  assert.equal(immediate304.headers.get('x-content-type-options'), 'nosniff');
+
+  // Weak ETag W/ match also yields 304 on /state
+  const weak304 = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + admin.token, 'If-None-Match': 'W/' + signupTag },
+  }), env);
+  assert.equal(weak304.status, 304);
+
+  // Authenticated request with CORS_ORIGINS combines Vary: Origin and Authorization
+  const authedCors = await worker.fetch(new Request('https://local/state', {
+    headers: { Origin: 'https://app.example.com', Authorization: 'Bearer ' + admin.token },
+  }), corsEnv);
+  assert.equal(authedCors.status, 200);
+  assert.equal(authedCors.headers.get('access-control-allow-origin'), 'https://app.example.com');
+  const varyTokens = (authedCors.headers.get('vary') || '').split(',').map(s => s.trim().toLowerCase());
+  assert.ok(varyTokens.includes('origin'), 'Vary should include Origin');
+  assert.ok(varyTokens.includes('authorization'), 'Vary should include Authorization');
+
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(admin.currentUserId);
+
+  // 5. Non-string routeNote returns 400 (not 500 TypeError)
+  const baseVihar = {
+    title: 'Note Check Walk',
+    schedule: '6:00 AM',
+    startDate: day(),
+    endDate: day(),
+    sanghId: 'SANGH001',
+    startCity: 'Pune',
+    routeSegments: [{ to: 'Temple', km: 2 }],
+  };
+  for (const badRouteNote of [123, {}, [], true]) {
+    const res = await worker.fetch(new Request('https://local/vihars', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + admin.token },
+      body: JSON.stringify({ ...baseVihar, routeNote: badRouteNote }),
+    }), env);
+    assert.equal(res.status, 400, `Expected 400 for routeNote=${JSON.stringify(badRouteNote)}`);
+    assert.equal((await res.json()).error, 'Check the route notes.');
+  }
+
+  // Valid mutation returns fresh post-write ETag different from pre-write signupTag
+  const createdRes = await worker.fetch(new Request('https://local/vihars', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin.token },
+    body: JSON.stringify({ ...baseVihar, routeNote: '  Keep left  ' }),
+  }), env);
+  assert.equal(createdRes.status, 200);
+  const postCreateTag = createdRes.headers.get('etag');
+  assert.ok(postCreateTag);
+  assert.notEqual(postCreateTag, signupTag);
+  const created = await createdRes.json();
+  assert.equal(created.state.vihars[0].routeNote, 'Keep left');
+
+  const afterCreate304 = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + admin.token, 'If-None-Match': postCreateTag },
+  }), env);
+  assert.equal(afterCreate304.status, 304);
+
+  // 6. Streaming UTF-8 byte limit (413) & invalid JSON (400) without Content-Type
+  const oversized = await worker.fetch(new Request('https://local/saints', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin.token },
+    body: JSON.stringify({ name: 'A', note: 'अ'.repeat(30000) }), // 90,000 UTF-8 bytes > 64,000
+  }), env);
+  assert.equal(oversized.status, 413);
+  assert.equal((await oversized.json()).error, 'Request too large.');
+
+  const invalidJson = await worker.fetch(new Request('https://local/saints', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + admin.token },
+    body: '{broken',
+  }), env);
+  assert.equal(invalidJson.status, 400);
+  assert.equal((await invalidJson.json()).error, 'Invalid request.');
+});
+
+test('fast WebCrypto bearer auth matches Better Auth and skips schema introspection queries', async t => {
+  const { db, DB, BETTER_AUTH_SECRET, queries } = createInstrumentedHarness(t);
+  const env = { DB, BETTER_AUTH_SECRET };
+
+  // Confirm all 5 indexes from 0009_query_indexes.sql are present
+  const indexNames = new Set(
+    db.prepare("SELECT name FROM sqlite_master WHERE type='index'").all().map(r => r.name),
+  );
+  for (const idx of [
+    'idx_users_ba_email',
+    'idx_vihars_approval_start',
+    'idx_vihars_approval_id',
+    'idx_vihar_photos_meta',
+    'idx_attendance_verified_date_user',
+  ]) {
+    assert.ok(indexNames.has(idx), `Missing index ${idx}`);
+  }
+
+  queries.length = 0;
+  const signupRes = await worker.fetch(new Request('https://local/signup', {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Auth User', mobile: '9000000090', city: 'Pune', state: 'Maharashtra', password: 'Six!42' }),
+  }), env);
+  assert.equal(signupRes.status, 200);
+  const user = await signupRes.json();
+
+  // Zero pragma_table_info / sqlite_master introspection queries from Better Auth
+  assert.equal(
+    queries.some(q => /pragma_table_info|sqlite_master/i.test(q)),
+    false,
+    'Better Auth must not run schema introspection queries',
+  );
+
+  // Lowercase "bearer " prefix and URL-encoded token both authenticate cleanly
+  const lowerRes = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'bearer ' + user.token },
+  }), env);
+  assert.equal(lowerRes.status, 200);
+
+  const encodedRes = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + encodeURIComponent(user.token) },
+  }), env);
+  assert.equal(encodedRes.status, 200);
+
+  // Unsigned, tampered payload, tampered signature, wrong scheme, and wrong secret -> 401
+  const [rawToken, sig] = user.token.split('.');
+  const flippedSig = (sig[0] === 'A' ? 'B' : 'A') + sig.slice(1);
+  const flippedToken = (rawToken[0] === 'a' ? 'b' : 'a') + rawToken.slice(1);
+  for (const badAuth of [
+    '',
+    'Basic ' + user.token,
+    'Bearer ',
+    'Bearer ' + rawToken,
+    'Bearer ' + rawToken + '.' + flippedSig,
+    'Bearer ' + flippedToken + '.' + sig,
+    'Bearer ' + user.token + 'x',
+  ]) {
+    const res = await worker.fetch(new Request('https://local/state', {
+      headers: badAuth ? { Authorization: badAuth } : {},
+    }), env);
+    assert.equal(res.status, 401, `Expected 401 for Authorization: ${badAuth}`);
+  }
+
+  // Wrong BETTER_AUTH_SECRET -> 401
+  const wrongSecretRes = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + user.token },
+  }), { DB, BETTER_AUTH_SECRET: crypto.randomUUID() });
+  assert.equal(wrongSecretRes.status, 401);
+
+  // Non-approved user -> 401
+  db.prepare("UPDATE users SET status='suspended' WHERE id=?").run(user.currentUserId);
+  const suspendedRes = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + user.token },
+  }), env);
+  assert.equal(suspendedRes.status, 401);
+  db.prepare("UPDATE users SET status='approved' WHERE id=?").run(user.currentUserId);
+
+  // Expired session -> 401
+  db.prepare("UPDATE ba_session SET expiresAt='2000-01-01T00:00:00.000Z' WHERE userId=?").run(user.currentUserId);
+  const expiredRes = await worker.fetch(new Request('https://local/state', {
+    headers: { Authorization: 'Bearer ' + user.token },
+  }), env);
+  assert.equal(expiredRes.status, 401);
 });

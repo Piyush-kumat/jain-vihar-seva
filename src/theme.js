@@ -30,7 +30,7 @@ export const ROLES = {
 
 export const ROLE_LIST = Object.values(ROLES);
 
-export const canAdmin = role => [ROLES.SUPER_ADMIN, ROLES.STATE_ADMIN].includes(role);
+export const canAdmin = role => role === ROLES.SUPER_ADMIN || role === ROLES.STATE_ADMIN;
 
 export const roleBadgeColor = (role) => {
   switch (role) {
@@ -56,19 +56,67 @@ export const normalizeMobile = (text) => {
 };
 
 const DATE_LOCALES = { en: 'en-IN', hi: 'hi-IN', mr: 'mr-IN' };
+const DATE_OPTIONS = { day: 'numeric', month: 'short', year: 'numeric' };
+const MONTH_OPTIONS = { month: 'short' };
+const DATE_CACHE_MAX = 500;
+const dateFormatters = new Map();
+const monthFormatters = new Map();
+const dateCache = new Map();
+const monthCache = new Map();
+
+function getFormatter(map, locale, options) {
+  let formatter = map.get(locale);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, options);
+    map.set(locale, formatter);
+  }
+  return formatter;
+}
+
+function lruGet(cache, key) {
+  const value = cache.get(key);
+  if (value !== undefined) {
+    cache.delete(key);
+    cache.set(key, value);
+  }
+  return value;
+}
+
+function lruSet(cache, key, value) {
+  if (cache.size >= DATE_CACHE_MAX) {
+    cache.delete(cache.keys().next().value);
+  }
+  cache.set(key, value);
+}
 
 export const formatDate = (iso, lang = 'en') => {
   if (!iso) return '-';
+  const locale = Object.hasOwn(DATE_LOCALES, lang) ? DATE_LOCALES[lang] : 'en-IN';
+  const cacheKey = typeof iso === 'string' ? locale + '\0' + iso : null;
+  if (cacheKey !== null) {
+    const cached = lruGet(dateCache, cacheKey);
+    if (cached !== undefined) return cached;
+  }
   const d = new Date(iso + (iso.length === 10 ? 'T00:00:00' : ''));
   if (isNaN(d)) return iso;
-  return d.toLocaleDateString(DATE_LOCALES[lang] || 'en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  const formatted = getFormatter(dateFormatters, locale, DATE_OPTIONS).format(d);
+  if (cacheKey !== null) lruSet(dateCache, cacheKey, formatted);
+  return formatted;
 };
 
 export const formatMonth = (iso, lang = 'en') => {
   if (!iso) return '';
+  const locale = Object.hasOwn(DATE_LOCALES, lang) ? DATE_LOCALES[lang] : 'en-IN';
+  const cacheKey = typeof iso === 'string' ? locale + '\0' + iso : null;
+  if (cacheKey !== null) {
+    const cached = lruGet(monthCache, cacheKey);
+    if (cached !== undefined) return cached;
+  }
   const d = new Date(iso + (iso.length === 10 ? 'T00:00:00' : ''));
   if (isNaN(d)) return '';
-  return d.toLocaleDateString(DATE_LOCALES[lang] || 'en-IN', { month: 'short' });
+  const formatted = getFormatter(monthFormatters, locale, MONTH_OPTIONS).format(d);
+  if (cacheKey !== null) lruSet(monthCache, cacheKey, formatted);
+  return formatted;
 };
 
 // Vihar schedules and check-ins use the same India calendar day as the pilot service.

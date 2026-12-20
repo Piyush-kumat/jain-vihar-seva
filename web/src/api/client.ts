@@ -9,6 +9,18 @@ import {
 
 const BASE = '/api';
 
+type CachedState = {
+  etag: string;
+  snapshot: Snapshot;
+};
+
+const stateCache = new Map<string, CachedState>();
+
+export function clearStateCache(token?: string): void {
+  if (token) stateCache.delete(token);
+  else stateCache.clear();
+}
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -27,6 +39,16 @@ function messageFrom(payload: unknown, status: number): string {
   return status ? `The API answered with ${status}.` : 'The request failed.';
 }
 
+async function parseJsonSafe(response: Response): Promise<unknown> {
+  const text = await response.text().catch(() => '');
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
 async function request(path: string, init: RequestInit & { token?: string } = {}): Promise<unknown> {
   const { token, headers, ...rest } = init;
   const requestHeaders: Record<string, string> = {
@@ -42,17 +64,12 @@ async function request(path: string, init: RequestInit & { token?: string } = {}
     throw new ApiError('Cannot reach Vihar Hub. Check the API proxy and your connection.', 0);
   }
 
-  const text = await response.text().catch(() => '');
-  let payload: unknown = {};
-  if (text) {
-    try {
-      payload = JSON.parse(text);
-    } catch {
-      payload = {};
-    }
-  }
+  const payload = await parseJsonSafe(response);
 
-  if (!response.ok) throw new ApiError(messageFrom(payload, response.status), response.status);
+  if (!response.ok) {
+    if (token && response.status === 401) stateCache.delete(token);
+    throw new ApiError(messageFrom(payload, response.status), response.status);
+  }
   return payload;
 }
 
@@ -70,51 +87,113 @@ export async function login(credentials: Credentials): Promise<LoginResponse> {
   if (!payload.state.users.some(user => user.id === payload.currentUserId)) {
     throw new ApiError('The API did not return your account. Try again.', 502);
   }
+  stateCache.delete(payload.token);
   return payload;
 }
 
 export async function fetchState(token: string): Promise<Snapshot> {
-  return parse(snapshotSchema, await request('/state', { method: 'GET', token }));
+  const cached = stateCache.get(token);
+  const requestHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+  if (cached?.etag) {
+    requestHeaders['If-None-Match'] = cached.etag;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(BASE + '/state', { method: 'GET', headers: requestHeaders });
+  } catch {
+    throw new ApiError('Cannot reach Vihar Hub. Check the API proxy and your connection.', 0);
+  }
+
+  if (response.status === 304) {
+    if (!cached) {
+      throw new ApiError('The API returned an unexpected response.', 502);
+    }
+    const nextEtag = response.headers.get('etag')?.trim();
+    if (nextEtag) {
+      stateCache.set(token, { etag: nextEtag, snapshot: cached.snapshot });
+    }
+    return cached.snapshot;
+  }
+
+  const payload = await parseJsonSafe(response);
+
+  if (!response.ok) {
+    if (response.status === 401) stateCache.delete(token);
+    throw new ApiError(messageFrom(payload, response.status), response.status);
+  }
+
+  const snapshot = parse(snapshotSchema, payload);
+  const etag = response.headers.get('etag')?.trim();
+  if (etag) {
+    stateCache.set(token, { etag, snapshot });
+  } else {
+    stateCache.delete(token);
+  }
+  return snapshot;
 }
 
 export async function deleteVihar(token: string, viharId: string): Promise<Snapshot> {
-  return parse(snapshotSchema, await request('/vihars/delete', {
-    method: 'POST',
-    token,
-    body: JSON.stringify({ viharId }),
-  }));
+  try {
+    return parse(snapshotSchema, await request('/vihars/delete', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ viharId }),
+    }));
+  } finally {
+    stateCache.delete(token);
+  }
 }
 
 export async function withdrawRegistration(token: string, viharId: string): Promise<Snapshot> {
-  return parse(snapshotSchema, await request('/register/withdraw', {
-    method: 'POST',
-    token,
-    body: JSON.stringify({ viharId }),
-  }));
+  try {
+    return parse(snapshotSchema, await request('/register/withdraw', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ viharId }),
+    }));
+  } finally {
+    stateCache.delete(token);
+  }
 }
 
 export async function removeParticipant(token: string, viharId: string, userId: string): Promise<Snapshot> {
-  return parse(snapshotSchema, await request('/register/remove', {
-    method: 'POST',
-    token,
-    body: JSON.stringify({ viharId, userId }),
-  }));
+  try {
+    return parse(snapshotSchema, await request('/register/remove', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ viharId, userId }),
+    }));
+  } finally {
+    stateCache.delete(token);
+  }
 }
 
 export async function uploadViharPhoto(token: string, viharId: string, dataUrl: string): Promise<Snapshot> {
-  return parse(snapshotSchema, await request('/vihars/photo', {
-    method: 'POST',
-    token,
-    body: JSON.stringify({ viharId, dataUrl }),
-  }));
+  try {
+    return parse(snapshotSchema, await request('/vihars/photo', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ viharId, dataUrl }),
+    }));
+  } finally {
+    stateCache.delete(token);
+  }
 }
 
 export async function removeViharPhoto(token: string, viharId: string): Promise<Snapshot> {
-  return parse(snapshotSchema, await request('/vihars/photo/remove', {
-    method: 'POST',
-    token,
-    body: JSON.stringify({ viharId }),
-  }));
+  try {
+    return parse(snapshotSchema, await request('/vihars/photo/remove', {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ viharId }),
+    }));
+  } finally {
+    stateCache.delete(token);
+  }
 }
 
 export async function fetchViharPhoto(
@@ -139,15 +218,8 @@ export async function fetchViharPhoto(
   }
 
   if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    let payload: unknown = {};
-    if (text) {
-      try {
-        payload = JSON.parse(text);
-      } catch {
-        payload = {};
-      }
-    }
+    if (response.status === 401) stateCache.delete(token);
+    const payload = await parseJsonSafe(response);
     throw new ApiError(messageFrom(payload, response.status), response.status);
   }
 
@@ -155,7 +227,11 @@ export async function fetchViharPhoto(
 }
 
 export async function logout(token: string): Promise<void> {
-  await request('/logout', { method: 'POST', token, body: '{}' });
+  try {
+    await request('/logout', { method: 'POST', token, body: '{}' });
+  } finally {
+    stateCache.delete(token);
+  }
 }
 
 export const api = {
@@ -168,4 +244,5 @@ export const api = {
   removeViharPhoto,
   fetchViharPhoto,
   logout,
+  clearStateCache,
 };

@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@custom-variant hover {
+  &:hover {
+    @media (hover: hover) and (pointer: fine) {
+      @slot;
+    }
+  }
+}
+
 @theme {
   --font-sans: "Manrope", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Plus Jakarta Sans", "Manrope", ui-sans-serif, sans-serif;
@@ -19,6 +27,16 @@
   --color-green-bg: #e8f4e8;
   --color-red: #a62d0a;
   --color-red-bg: #ffede3;
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 @layer base {
@@ -26,17 +44,35 @@
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
     scroll-padding-top: 4.5rem;
+    scrollbar-gutter: stable;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   body {
     margin: 0;
     min-width: 320px;
+    overscroll-behavior: none;
     background:
       radial-gradient(900px 480px at 8% -12%, #ffe295 0%, rgba(255, 226, 149, 0) 62%),
       radial-gradient(820px 460px at 100% -8%, #ffd2b0 0%, rgba(255, 210, 176, 0) 58%),
       var(--color-cream);
     color: var(--color-ink);
     font-family: var(--font-sans);
+  }
+
+  button,
+  a,
+  select,
+  input,
+  [role="tab"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  button,
+  [role="tab"] {
+    user-select: none;
   }
 
   ::selection {
@@ -77,7 +113,9 @@
     font-family: var(--font-sans);
     font-size: 16px;
     line-height: 1.4;
-    transition: border-color 120ms ease, box-shadow 120ms ease;
+    transition:
+      border-color 150ms var(--ease-out),
+      box-shadow 150ms var(--ease-out);
   }
 
   @media (min-width: 640px) {
@@ -100,6 +138,42 @@
     background: var(--color-cream-light);
     cursor: not-allowed;
   }
+
+  .btn-press {
+    transition:
+      transform 150ms var(--ease-out),
+      opacity 150ms var(--ease-out);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .btn-press {
+      transition:
+        transform 150ms var(--ease-out),
+        background-color 150ms var(--ease-out),
+        border-color 150ms var(--ease-out),
+        color 150ms var(--ease-out),
+        box-shadow 150ms var(--ease-out),
+        opacity 150ms var(--ease-out);
+    }
+  }
+
+  .btn-press:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
+  .row-hover {
+    background-color: transparent;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .row-hover {
+      transition: background-color 150ms var(--ease-out);
+    }
+
+    .row-hover:hover {
+      background-color: color-mix(in srgb, var(--color-cream-light) 55%, transparent);
+    }
+  }
 }
 
 @layer utilities {
@@ -108,25 +182,49 @@
   }
 }
 
-.dialog-panel {
-  animation: dialog-in 160ms ease-out;
+.dialog-backdrop {
+  opacity: 1;
+  transition: opacity 200ms var(--ease-out);
+}
+
+.dialog-backdrop[data-starting-style],
+.dialog-backdrop[data-ending-style] {
+  opacity: 0;
+}
+
+.dialog-backdrop[data-ending-style] {
+  transition-duration: 150ms;
+  pointer-events: none;
+}
+
+.dialog-viewport[data-ending-style] {
+  pointer-events: none;
+}
+
+.dialog-popup {
+  opacity: 1;
+  transform: scale(1) translateY(0);
+  transform-origin: center;
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+}
+
+.dialog-popup[data-starting-style],
+.dialog-popup[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.96) translateY(6px);
+}
+
+.dialog-popup[data-ending-style] {
+  transition-duration: 150ms;
+  pointer-events: none;
 }
 
 .skeleton {
   background: linear-gradient(90deg, #fff0c2 25%, #fffaeb 50%, #fff0c2 75%);
   background-size: 200% 100%;
   animation: shimmer 1.4s ease-in-out infinite;
-}
-
-@keyframes dialog-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.985);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
 }
 
 @keyframes shimmer {
@@ -139,7 +237,20 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dialog-panel,
+  .dialog-backdrop,
+  .dialog-popup {
+    transition: opacity 200ms ease;
+  }
+
+  .dialog-popup[data-starting-style],
+  .dialog-popup[data-ending-style] {
+    transform: none;
+  }
+
+  .btn-press:active:not(:disabled) {
+    transform: none;
+  }
+
   .skeleton {
     animation: none;
   }
