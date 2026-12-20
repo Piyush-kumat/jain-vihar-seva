@@ -1,0 +1,197 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional release version (e.g. 1.8.0). Leave blank to auto-increment.'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: Build, Sign & Release Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXPO_PUBLIC_VRHUB_API: ${{ vars.EXPO_PUBLIC_VRHUB_API || 'https://vihar-hub-api.vihar-hub.workers.dev' }}
+      VRHUB_RELEASE: '1'
+      VRHUB_APK_SLIM: '1'
+      EXPECTED_CERT_SHA256: 'f429f00cac86e247a3f676b71bd1a862d463c61cff1532cedb3ea68b11d99fe6'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Verify signing secrets are configured
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ]; then
+            echo "::error::Missing ANDROID_KEYSTORE_BASE64 or ANDROID_KEYSTORE_PASSWORD repository secrets."
+            exit 1
+          fi
+
+      - name: Install dependencies and run checks
+        run: |
+          npm ci
+          npm test
+          npm --prefix backend ci
+          npm --prefix backend test
+          npx expo install --check
+
+      - name: Compute and apply release version
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ github.event.inputs.version || '' }}
+        run: |
+          git fetch --tags --force
+          node scripts/prepare-release-version.mjs \
+            --write \
+            --requested "$REQUESTED_VERSION" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Accept Android SDK licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Expo Android prebuild
+        run: |
+          npx expo prebuild --platform android --clean --no-install
+
+      - name: Build Android release APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+
+      - name: Align, sign, and verify APK
+        id: sign
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR="$(ls -1d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)"
+          echo "Using Android build-tools: $BUILD_TOOLS_DIR"
+
+          RAW_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          if [ ! -f "$RAW_APK" ]; then
+            RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
+          fi
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Built release APK not found."
+            ls -la android/app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/release.p12"
+          PASS_PATH="$RUNNER_TEMP/ks.pass"
+          ALIGNED_APK="$RUNNER_TEMP/vihar-hub-v${RELEASE_VERSION}-aligned.apk"
+          SIGNED_APK="$RUNNER_TEMP/vihar-hub-v${RELEASE_VERSION}.apk"
+          BUNDLE_TMP="$RUNNER_TEMP/index.android.bundle"
+
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          printf '%s\n' "$ANDROID_KEYSTORE_PASSWORD" > "$PASS_PATH"
+          chmod 600 "$KEYSTORE_PATH" "$PASS_PATH"
+
+          "$BUILD_TOOLS_DIR/zipalign" -f -P 16 4 "$RAW_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-type PKCS12 \
+            --ks-pass "file:$PASS_PATH" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          VERIFY_OUT="$("$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$SIGNED_APK")"
+          echo "$VERIFY_OUT"
+          ACTUAL_SHA256="$(printf '%s\n' "$VERIFY_OUT" | grep -im1 'certificate SHA-256 digest:' | awk '{print tolower($NF)}')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::Certificate SHA-256 mismatch: expected $EXPECTED_CERT_SHA256, got $ACTUAL_SHA256"
+            exit 1
+          fi
+
+          unzip -p "$SIGNED_APK" assets/index.android.bundle > "$BUNDLE_TMP"
+          if ! grep -aqF "$EXPO_PUBLIC_VRHUB_API" "$BUNDLE_TMP"; then
+            echo "::error::Production API origin $EXPO_PUBLIC_VRHUB_API not found in APK JS bundle!"
+            exit 1
+          fi
+
+          APK_BYTES="$(stat -c%s "$SIGNED_APK")"
+          APK_MIB="$(awk -v b="$APK_BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')"
+          echo "Signed APK verified: $SIGNED_APK (${APK_MIB} MiB)"
+          {
+            echo "apk_path=$SIGNED_APK"
+            echo "apk_name=vihar-hub-v${RELEASE_VERSION}.apk"
+            echo "apk_mib=${APK_MIB}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Clean up signing files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/release.p12" "$RUNNER_TEMP/ks.pass" "$RUNNER_TEMP"/*-aligned.apk "$RUNNER_TEMP/index.android.bundle"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          APK_PATH: ${{ steps.sign.outputs.apk_path }}
+          APK_NAME: ${{ steps.sign.outputs.apk_name }}
+          APK_MIB: ${{ steps.sign.outputs.apk_mib }}
+        run: |
+          set -euo pipefail
+          NOTES="$(cat <<EOF
+          Automated Android release built and signed by GitHub Actions from \`main\` (\`${GITHUB_SHA:0:7}\`).
+
+          ### APK Details
+          - **File:** \`${APK_NAME}\` (${APK_MIB} MiB)
+          - **Version:** \`${VERSION}\` (Android \`versionCode ${VERSION_CODE}\`)
+          - **ABIs:** \`armeabi-v7a\`, \`arm64-v8a\` (16 KB page-aligned, R8 minified)
+          - **API Origin:** \`${EXPO_PUBLIC_VRHUB_API}\`
+          - **Signing Cert SHA-256:** \`${EXPECTED_CERT_SHA256}\` (in-place upgrade compatible)
+
+          ---
+          EOF
+          )"
+          gh release create "$TAG" "$APK_PATH" \
+            --target "$GITHUB_SHA" \
+            --title "Vihar Hub ${TAG} for Android" \
+            --notes "$NOTES" \
+            --generate-notes \
+            --latest

@@ -121,7 +121,33 @@ function addResourceConfigurations(contents) {
   return contents.slice(0, lineStart) + insertion + contents.slice(lineStart);
 }
 
-module.exports = function withAndroidReleaseTuning(config) {
+function stripDebugSigningFromRelease(contents) {
+  const buildTypesMatch = /^([ \t]*)buildTypes\s*\{/m.exec(contents);
+  if (!buildTypesMatch) return contents;
+
+  const btOpen = buildTypesMatch.index + buildTypesMatch[0].length - 1;
+  const btClose = findBlockEnd(contents, btOpen);
+  if (btClose === -1) return contents;
+
+  const btBody = contents.slice(btOpen + 1, btClose);
+  const releaseMatch = /^([ \t]*)release\s*\{/m.exec(btBody);
+  if (!releaseMatch) return contents;
+
+  const relOpen = btOpen + 1 + releaseMatch.index + releaseMatch[0].length - 1;
+  const relClose = findBlockEnd(contents, relOpen);
+  if (relClose === -1) return contents;
+
+  const relBody = contents.slice(relOpen + 1, relClose);
+  const updatedRelBody = relBody.replace(
+    /^([ \t]*)signingConfig\s+signingConfigs\.debug\b/m,
+    '$1signingConfig null',
+  );
+  if (updatedRelBody === relBody) return contents;
+
+  return contents.slice(0, relOpen + 1) + updatedRelBody + contents.slice(relClose);
+}
+
+function withAndroidReleaseTuning(config) {
   config = withGradleProperties(config, modConfig => {
     for (const [key, value] of BASE_GRADLE_PROPERTIES) {
       upsertGradleProperty(modConfig.modResults, key, value);
@@ -138,9 +164,18 @@ module.exports = function withAndroidReleaseTuning(config) {
     if (modConfig.modResults.language !== 'groovy') {
       return modConfig;
     }
-    modConfig.modResults.contents = addResourceConfigurations(modConfig.modResults.contents);
+    let nextContents = addResourceConfigurations(modConfig.modResults.contents);
+    if (process.env.VRHUB_RELEASE === '1') {
+      nextContents = stripDebugSigningFromRelease(nextContents);
+    }
+    modConfig.modResults.contents = nextContents;
     return modConfig;
   });
 
   return config;
-};
+}
+
+withAndroidReleaseTuning.addResourceConfigurations = addResourceConfigurations;
+withAndroidReleaseTuning.stripDebugSigningFromRelease = stripDebugSigningFromRelease;
+
+module.exports = withAndroidReleaseTuning;
