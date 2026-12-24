@@ -1,4 +1,4 @@
-import { check } from './rules.mjs';
+import { check, field, optionalText } from './rules.mjs';
 
 export const ANDROID_PACKAGE = 'com.piyushkumat.jainviharseva';
 export const ANDROID_SHA256 =
@@ -24,6 +24,16 @@ export function validateSaintCategory(value) {
   const normalized = value.trim().toLowerCase();
   check(SAINT_CATEGORIES.includes(normalized), 'Choose Sadhu Ji or Sadhvi Ji.');
   return normalized;
+}
+
+export function saintProfileFields(body, orderAndCityLimit = 100) {
+  return {
+    name: field(body.name, 'the saint name', 150),
+    category: validateSaintCategory(body.category),
+    order: optionalText(body.order, 'the order', orderAndCityLimit),
+    city: optionalText(body.city, 'the city', orderAndCityLimit),
+    note: optionalText(body.note, 'the note', 1500),
+  };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { Hono } from 'hono';
 import { makeSql, snapshotResponse } from '../db.mjs';
-import { check, field, fieldId, optionalText, trimId, viharData } from '../rules.mjs';
-import { parseImageDataUrl, validateSaintCategory } from '../community-shared.mjs';
+import { check, fieldId, trimId, viharData } from '../rules.mjs';
+import { parseImageDataUrl, saintProfileFields } from '../community-shared.mjs';
 import { requireAdmin, requireAuth, requireSuperAdmin } from '../middleware/auth.mjs';
 import { jsonBody } from '../middleware/body.mjs';
 import { measure } from '../middleware/timing.mjs';
@@ -286,11 +286,7 @@ viharRoutes.post(
     const db = c.env.DB;
     const sql = makeSql(db);
 
-    const name = field(body.name, 'the saint name', 150);
-    const category = validateSaintCategory(body.category);
-    const order = optionalText(body.order, 'the order', 100);
-    const city = optionalText(body.city, 'the city', 100);
-    const note = optionalText(body.note, 'the note', 1500);
+    const { name, category, order, city, note } = saintProfileFields(body);
     const hasPhoto = body.dataUrl !== undefined && body.dataUrl !== null && body.dataUrl !== '';
     const photo = hasPhoto ? parseImageDataUrl(body.dataUrl, 850_000, 256) : null;
     const id = uuid();
@@ -333,6 +329,28 @@ viharRoutes.post(
     }
 
     return snapshotResponse(c, actor, { id });
+  },
+);
+
+viharRoutes.post(
+  '/saints/edit',
+  requireAuth,
+  requireAdmin('Only admins can edit saints.'),
+  jsonBody(),
+  async c => {
+    const body = c.get('body');
+    const id = trimId(body.saintId, 'Choose a saint.');
+    const { name, category, order, city, note } = saintProfileFields(body);
+    const sql = makeSql(c.env.DB);
+    const updated = await measure(c, 'db', () =>
+      sql(
+        `UPDATE saints SET name=?, category=?, order_name=?, city=?, note=?
+         WHERE id=? AND status='approved' RETURNING id`,
+        name, category, order, city, note, id,
+      ).first(),
+    );
+    check(updated, 'Saint not found.', 404);
+    return snapshotResponse(c, c.get('actor'), { id });
   },
 );
 

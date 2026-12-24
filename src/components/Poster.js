@@ -256,6 +256,9 @@ export function posterHtml(poster = {}, options = {}) {
     photoDataUrl,
     avatarDataUrl,
     logoDataUrl,
+    previousCount: safePoster.previousCount,
+    walkDate: clean(safePoster.walkDate, 40),
+    walkKm: safePoster.walkKm,
     title: clean(safePoster.title, 96),
     sadhuName: clean(safePoster.sadhuName, 76),
     sadhuCount: Math.max(0, Math.round(Number(safePoster.sadhuCount) || 0)),
@@ -285,6 +288,9 @@ export function posterHtml(poster = {}, options = {}) {
     presentNames: (safePoster.presentNames || []).map(name => clean(name, 34)).filter(Boolean),
     absentNames: (safePoster.absentNames || []).map(name => clean(name, 34)).filter(Boolean),
     labels: {
+      walked: clean(safePoster.labels?.walked || 'Distance walked', 40),
+      previous: clean(safePoster.labels?.previous || 'Previous Vihars', 40),
+      unrecorded: clean(safePoster.labels?.unrecorded || 'Not recorded', 40),
       jai: clean(safePoster.labels?.jai || 'Jai Jinendra', 30),
       brand: 'Vihar Hub',
       tagline: clean(safePoster.labels?.tagline || 'Jain Vihar Seva', 36),
@@ -1339,6 +1345,30 @@ function drawRouteCard(y,routeH){
   return y+routeH;
 }
 
+function drawWalkingStats(y,h){
+  drawCard(PAD,y,INNER,h,22,T.cardBg,T.cardStroke,1.6,true);
+  const width=INNER/2;
+  const km=Number.isFinite(D.walkKm)?D.walkKm+' '+D.labels.kmUnit:D.labels.unrecorded;
+  const metrics=[
+    {label:[D.labels.walked,D.walkDate].filter(Boolean).join(' · '),value:km},
+    {label:D.labels.previous,value:String(D.previousCount)},
+  ];
+  x.save();
+  x.textAlign='center';
+  x.textBaseline='middle';
+  metrics.forEach((metric,index)=>{
+    const cx=PAD+width*(index+0.5);
+    x.font='600 22px '+UI;
+    x.fillStyle=T.faint;
+    x.fillText(metric.label,cx,y+h*0.3,width-32);
+    x.font='700 33px '+UI;
+    x.fillStyle=T.ink;
+    x.fillText(metric.value,cx,y+h*0.7,width-32);
+  });
+  x.restore();
+  return y+h;
+}
+
 function drawBlessingRibbon(y,h,isStory){
   x.save();
   x.shadowColor=T.cardShadow;
@@ -1575,7 +1605,8 @@ function render(photoImg,avatarImg,logoImg){
     }else if(hasSaintStrip){
       saintBlockH=isStory?108:86;
     }
-    const belowTotal=(saintBlockH>0?saintBlockH+gap:0)+routeH+gap+blessH+(isStory?24:18);
+    const statsH=Number.isInteger(D.previousCount)?(isStory?124:100):0;
+    const belowTotal=(statsH?statsH+gap:0)+(saintBlockH>0?saintBlockH+gap:0)+routeH+gap+blessH+(isStory?24:18);
 
     const px=PAD,py=isStory?150:(framed?114:108),pw=INNER,pr=isStory?30:26;
     const ph=Math.max(460,footerLineY-belowTotal-py-(isStory?22:18));
@@ -1751,6 +1782,7 @@ function render(photoImg,avatarImg,logoImg){
       cursorY=drawSaintSection(cursorY,isStory,true,hasSadhu,hasSadhvi)+gap;
     }
     cursorY=drawRouteCard(cursorY,routeH)+gap;
+    if(statsH)cursorY=drawWalkingStats(cursorY,statsH)+gap;
     drawBlessingRibbon(cursorY,blessH,isStory);
   }else{
     // =========================================================================
@@ -2508,7 +2540,16 @@ export const PosterSheet = React.memo(function PosterSheet({
     return () => { controller.abort(); };
   }, [visible, avatarUri, avatarAuth, inlineAvatarDataUrl]);
 
-  const posterKey = visible && poster ? JSON.stringify(poster) : '';
+  const [walkDate, setWalkDate] = useState(null);
+  useEffect(() => { if (!visible) setWalkDate(null); }, [visible]);
+  const walkingDays = poster?.walkingDays || [];
+  const walkingDay = walkingDays.find(day => day.date === walkDate) || walkingDays[0];
+  const posterKey = visible && poster ? JSON.stringify({
+    ...poster,
+    walkingDays: undefined,
+    walkDate: walkingDay?.label,
+    walkKm: walkingDay?.km,
+  }) : '';
   const effectiveAvatarDataUrl = avatarDataUrl || inlineAvatarDataUrl || '';
 
   // Build base HTML ONCE per open poster + preloaded images (never rebuilt on
@@ -2556,10 +2597,8 @@ export const PosterSheet = React.memo(function PosterSheet({
     pendingRenderRef.current = null;
     activeRenderIdRef.current = '';
     activeSessionRef.current = baseSpec?.sessionId || '';
-    if (!baseSpec) {
-      setRendered(null);
-      setRendering(false);
-    }
+    setRendered(null);
+    if (!baseSpec) setRendering(false);
   }, [baseSpec]);
 
   const effectiveShowPhoto = includePhoto && !!photoDataUrl;
@@ -2720,6 +2759,24 @@ export const PosterSheet = React.memo(function PosterSheet({
           </View>
 
           <ScrollView showsVerticalScrollIndicator={false} bounces={false} contentContainerStyle={s.scrollBody}>
+            {walkingDays.length > 1 && (
+              <ScrollView horizontal contentContainerStyle={s.dateRow} accessibilityRole="radiogroup" accessibilityLabel={t('poster_day')}>
+                {walkingDays.map(day => (
+                  <Pressable
+                    key={day.date}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: day.date === walkingDay.date }}
+                    onPress={() => {
+                      setStatus(null);
+                      setWalkDate(day.date);
+                    }}
+                    style={[s.datePill, day.date === walkingDay.date && s.segmentPillActive]}
+                  >
+                    <Text style={s.segmentLabel}>{day.label}</Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            )}
             {allowModeSwitch && (
               <View
                 style={s.segmentRow}
@@ -2934,6 +2991,8 @@ const s = StyleSheet.create({
   close: { minWidth: 48, minHeight: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.72 },
   scrollBody: { gap: 10, paddingBottom: 4 },
+  dateRow: { gap: 6 },
+  datePill: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, borderRadius: 9, backgroundColor: COLORS.creamDeep },
   segmentRow: {
     flexDirection: 'row', gap: 6, padding: 4, borderRadius: 12,
     backgroundColor: COLORS.creamDeep, borderWidth: 1, borderColor: COLORS.border,

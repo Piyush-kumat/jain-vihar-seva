@@ -16,6 +16,7 @@ import {
   shareViharInvite,
 } from '../services/media';
 import { AuthedImage } from '../components/AuthedImage';
+import { personalCardStats } from '../store/personalCardStats';
 import { PosterSheet } from '../components/Poster';
 
 const EMPTY_LIST = [];
@@ -511,6 +512,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
 
   const userPosterData = useMemo(() => {
     if (!posterOpen || !v || !currentUser) return null;
+    const stats = personalCardStats(v, indexes.attByUser.get(userId) || EMPTY_LIST, indexes.viharsById);
     const sameDay = !v.endDate || v.startDate === v.endDate;
     const dates = sameDay
       ? formatDate(v.startDate, language)
@@ -519,6 +521,8 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
     const vStatus = v.status || (ended ? 'completed' : 'active');
     return {
       mode: 'user',
+      previousCount: stats.previousCount,
+      walkingDays: stats.walkingDays.map(day => ({ ...day, label: formatDate(day.date, language) })),
       downloaderName: currentUser.name || '',
       downloaderCity: currentUser.city || '',
       title: v.title,
@@ -536,6 +540,9 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
       dates,
       status: vStatus,
       labels: {
+        walked: t('poster_walked'),
+        previous: t('poster_previous'),
+        unrecorded: t('poster_unrecorded'),
         jai: t('jai_jinendra'),
         tagline: t('poster_tagline'),
         sevaCompleted: t('poster_seva_completed'),
@@ -555,7 +562,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
         shareStoryBtn: t('poster_share_story_btn'),
       },
     };
-  }, [posterOpen, v, currentUser, language, sanghName, ended, t, tp]);
+  }, [posterOpen, v, currentUser, indexes, userId, language, sanghName, ended, t, tp]);
 
   const openPoster = useCallback(() => {
     hapticSelection();

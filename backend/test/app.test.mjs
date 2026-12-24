@@ -1460,6 +1460,18 @@ test('saint category (sadhu/sadhvi) and saint photos: create with photo, upload,
   assert.equal(sadhviRow.category, 'sadhvi');
   assert.ok(sadhviRow.photoVersion);
 
+  const edit = { saintId: sadhvi.id, name: '  Revised name  ', category: 'sadhu', order: 'New order', city: '', note: 'Updated note' };
+  await call('saints/edit', edit, null, 401);
+  await call('saints/edit', edit, member.token, 403);
+  await call('saints/edit', { ...edit, saintId: 'missing' }, admin.token, 404);
+  await call('saints/edit', { ...edit, name: ' ' }, admin.token, 400);
+  await call('saints/edit', { ...edit, category: 'other' }, admin.token, 400);
+  const revised = await call('saints/edit', edit, admin.token);
+  assert.equal(revised.id, sadhvi.id);
+  assert.deepEqual(revised.state.saints.find(s => s.id === revised.id), {
+    ...sadhviRow, name: 'Revised name', category: 'sadhu', order: 'New order', city: null, note: 'Updated note',
+  });
+
   // Member fetches saint photo + 304 zero-BLOB read
   const fetched = await worker.fetch(
     new Request(`https://local/saints/${sadhvi.id}/photo?v=${encodeURIComponent(sadhviRow.photoVersion)}`, {

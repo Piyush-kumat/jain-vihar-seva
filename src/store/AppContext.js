@@ -693,6 +693,9 @@ function AppStoreProvider({ children }) {
       note: data?.note,
       ...(data?.dataUrl ? { dataUrl: data.dataUrl } : {}),
     }, { actionKey: 'saint:add' }),
+    editSaint: (saintId, data) => submit('/saints/edit', { ...data, saintId }, {
+      actionKey: 'saint:edit:' + saintId,
+    }),
     uploadSaintPhoto: (saintId, dataUrl) => submit('/saints/photo', { saintId, dataUrl }, {
       actionKey: 'saint:photo:' + saintId,
     }),

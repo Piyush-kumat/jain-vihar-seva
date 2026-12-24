@@ -5,7 +5,7 @@
 const EMPTY_ARRAY = Object.freeze([]);
 const SADHVI_NAME_RE = /sadh[vw]i|mahasati|aryika|साध्वी|महासती|आर्यिका/i;
 
-function isSadhviSaint(saint) {
+export function isSadhviSaint(saint) {
   const category = typeof saint?.category === 'string' ? saint.category.trim().toLowerCase() : '';
   if (category === 'sadhvi') return true;
   if (category === 'sadhu') return false;

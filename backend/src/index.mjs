@@ -35,6 +35,7 @@ const ROUTE_METHODS = new Map([
   ['/attendance', ['POST']],
   ['/attendance/admin', ['POST']],
   ['/saints', ['POST']],
+  ['/saints/edit', ['POST']],
   ['/saints/photo', ['POST']],
   ['/saints/photo/remove', ['POST']],
   ['/maps/resolve-url', ['POST']],

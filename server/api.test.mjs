@@ -820,6 +820,18 @@ test('Pilot server parity: avatars, saint photos, Vihar completion, registered/p
   assert.equal(sRow.category, 'sadhvi');
   assert.ok(sRow.photoVersion);
 
+  const edit = { saintId: createdSaint.id, name: '  Revised name  ', category: 'sadhu', order: 'New order', city: '', note: 'Updated note' };
+  await call('saints/edit', null, edit, 401);
+  await call('saints/edit', m1.token, edit, 403);
+  await call('saints/edit', admin.token, { ...edit, saintId: 'missing' }, 404);
+  await call('saints/edit', admin.token, { ...edit, name: ' ' }, 400);
+  await call('saints/edit', admin.token, { ...edit, category: 'other' }, 400);
+  const revised = await call('saints/edit', admin.token, edit);
+  assert.equal(revised.id, createdSaint.id);
+  assert.deepEqual(revised.state.saints.find(s => s.id === revised.id), {
+    ...sRow, name: 'Revised name', category: 'sadhu', order: 'New order', city: null, note: 'Updated note',
+  });
+
   const sPhoto = await fetch(baseUrl() + `/saints/${createdSaint.id}/photo`, {
     headers: { Authorization: 'Bearer ' + m1.token },
   });

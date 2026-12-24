@@ -7,6 +7,7 @@ import {
   renderNotFoundViharHtml,
   renderPublicViharHtml,
   validateSaintCategory,
+  saintProfileFields,
 } from '../backend/src/community-shared.mjs';
 import { createServer } from 'node:http';
 import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual, createHash } from 'node:crypto';
@@ -601,6 +602,13 @@ export function createApi(directory) {
         };
       }
       id = saint.id;
+    } else if (route === 'POST /saints/edit') {
+      check(canAdmin(actor.role), 'Only admins can edit saints.', 403);
+      id = trimId(body.saintId, 'Choose a saint.');
+      const fields = saintProfileFields(body, 150);
+      const existing = state.saints.find(s => s.id === id && (!s.status || s.status === 'approved'));
+      check(existing, 'Saint not found.', 404);
+      state.saints = state.saints.map(s => s === existing ? { ...s, ...fields } : s);
     } else if (route === 'POST /saints/photo') {
       check(canAdmin(actor.role), 'Only admins can update saint photos.', 403);
       const saintId = trimId(body.saintId, 'Choose a saint.');

@@ -5,6 +5,7 @@ import { Image } from 'expo-image';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { FlashList } from '@shopify/flash-list';
 import { COLORS, FONTS, canAdmin, formatDate, todayISO } from '../theme';
+import { isSadhviSaint } from '../store/indexes';
 import { useAppActions, useAppData, useAuth, useI18n } from '../store/AppContext';
 import {
   Avatar,
@@ -15,7 +16,7 @@ import {
   PrimaryButton,
   SecondaryButton,
 } from '../components/ui';
-import { ListPage } from '../components/Accessible';
+import { ListPage, Page } from '../components/Accessible';
 import {
   AnimatedPressable,
   NoticeBanner,
@@ -28,14 +29,7 @@ import { AuthedImage } from '../components/AuthedImage';
 import { callMobile, openWhatsAppChat, pickSaintPhotoDataUrl } from '../services/media';
 
 const EMPTY_LIST = [];
-const SADHVI_NAME_RE = /sadhvi|साध्वी/i;
 const CLEAR_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 };
-
-function saintCategoryOf(saint) {
-  if (saint?.category === 'sadhvi') return 'sadhvi';
-  if (saint?.category === 'sadhu') return 'sadhu';
-  return SADHVI_NAME_RE.test(String(saint?.name || '')) ? 'sadhvi' : 'sadhu';
-}
 
 function normCity(value) {
   return String(value || '').trim().toLowerCase();
@@ -500,6 +494,7 @@ const SAINTS_COPY = {
     cancel: 'Cancel',
     nameRequired: 'Enter a name.',
     saved: 'Sadhu-Sadhviji added.',
+    updated: 'Profile updated.',
     saveError: 'Could not save. Try again.',
   },
   hi: {
@@ -520,6 +515,7 @@ const SAINTS_COPY = {
     cancel: 'रद्द करें',
     nameRequired: 'नाम लिखें।',
     saved: 'साधु-साध्वीजी जोड़ दिए गए।',
+    updated: 'प्रोफ़ाइल अपडेट हो गई है।',
     saveError: 'सहेजा नहीं जा सका। फिर से प्रयास करें।',
   },
   mr: {
@@ -540,6 +536,7 @@ const SAINTS_COPY = {
     cancel: 'रद्द करा',
     nameRequired: 'नाव लिहा.',
     saved: 'साधू-साध्वीजी जोडले गेले.',
+    updated: 'प्रोफाइल अपडेट झाले आहे.',
     saveError: 'जतन करता आले नाही. पुन्हा प्रयत्न करा.',
   },
 };
@@ -566,11 +563,12 @@ const SaintCard = React.memo(function SaintCard({
   admin,
   saintPhotoSource,
   isBusy,
+  onEdit,
   onPickPhoto,
   onRemovePhoto,
   t,
 }) {
-  const isSadhvi = saintCategoryOf(saint) === 'sadhvi';
+  const isSadhvi = isSadhviSaint(saint);
   const hasPhoto = !!saint.photoVersion;
 
   const photoSource = useMemo(
@@ -635,6 +633,18 @@ const SaintCard = React.memo(function SaintCard({
             haptic="light"
             disabled={isBusy}
             accessibilityRole="button"
+            accessibilityLabel={`${t('edit_profile')} · ${saint.name}`}
+            onPress={() => onEdit(saint)}
+            style={[styles.saintAdminBtn, isBusy && styles.btnDisabled]}
+          >
+            <Ionicons accessible={false} name="pencil-outline" size={18} color={COLORS.primaryDeep} />
+            <Text style={styles.saintAdminBtnText}>{t('edit_profile')}</Text>
+          </AnimatedPressable>
+          <AnimatedPressable
+            pressScale={0.96}
+            haptic="light"
+            disabled={isBusy}
+            accessibilityRole="button"
             accessibilityLabel={`${hasPhoto ? t('saint_photo_change') : t('saint_photo_add')} · ${saint.name}`}
             onPress={handlePickPhoto}
             style={[styles.saintAdminBtn, isBusy && styles.btnDisabled]}
@@ -681,12 +691,19 @@ const SanghCard = React.memo(function SanghCard({ sangh, coordinatorLine }) {
   );
 });
 
-const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultCategory, t }) {
-  const [open, setOpen] = useState(false);
+const SaintForm = React.memo(function SaintForm({ copy, onSave, defaultCategory, saint, onClose, onUpdated, t }) {
+  const [open, setOpen] = useState(!!saint);
   const [busy, setBusy] = useState(false);
   const [pickingPhoto, setPickingPhoto] = useState(false);
   const [feedback, setFeedback] = useState(null);
-  const [form, setForm] = useState(EMPTY_SAINT);
+  const [form, setForm] = useState(() => saint ? {
+    name: saint.name,
+    category: isSadhviSaint(saint) ? 'sadhvi' : 'sadhu',
+    order: saint.order || '',
+    city: saint.city || '',
+    note: saint.note || '',
+    dataUrl: '',
+  } : EMPTY_SAINT);
 
   const setName = useCallback((value) => setForm((f) => ({ ...f, name: value })), []);
   const setCategory = useCallback((value) => setForm((f) => ({ ...f, category: value })), []);
@@ -713,10 +730,14 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
 
   const close = useCallback(() => {
     if (busy || pickingPhoto) return;
+    if (onClose) {
+      onClose();
+      return;
+    }
     setOpen(false);
     setFeedback(null);
     setForm(EMPTY_SAINT);
-  }, [busy, pickingPhoto]);
+  }, [busy, pickingPhoto, onClose]);
 
   const pickFormPhoto = useCallback(async () => {
     if (busy || pickingPhoto) return;
@@ -763,7 +784,7 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
       setFeedback({ tone: 'error', text: copy.nameRequired });
       return;
     }
-    if (typeof addSaint !== 'function') {
+    if (typeof onSave !== 'function') {
       hapticError();
       setFeedback({ tone: 'error', text: copy.saveError });
       return;
@@ -780,10 +801,14 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
     if (form.dataUrl) {
       payload.dataUrl = form.dataUrl;
     }
-    const res = await addSaint(payload);
+    const res = await onSave(payload);
     setBusy(false);
     if (res && res.ok) {
       hapticSuccess();
+      if (saint) {
+        onUpdated(payload.category);
+        return;
+      }
       setForm(EMPTY_SAINT);
       setOpen(false);
       setFeedback({ tone: 'ok', text: copy.saved });
@@ -791,9 +816,9 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
       hapticError();
       setFeedback({ tone: 'error', text: (res && res.error) || copy.saveError });
     }
-  }, [addSaint, copy, form]);
+  }, [onSave, onUpdated, saint, copy, form]);
 
-  return (
+  const content = (
     <View style={styles.addFormWrap}>
       {!!feedback && (
         <View
@@ -820,7 +845,7 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
       {open ? (
         <View style={styles.card}>
           <View style={styles.cardTop}>
-            <Text style={styles.cardTitle}>{copy.formTitle}</Text>
+            <Text style={styles.cardTitle}>{saint ? saint.name : copy.formTitle}</Text>
             <Badge text={copy.adminOnly} color={COLORS.primaryDeep} bg={COLORS.creamDeep} />
           </View>
 
@@ -837,7 +862,7 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
             />
           </View>
 
-          <View style={styles.formPhotoRow}>
+          {!saint && <View style={styles.formPhotoRow}>
             {form.dataUrl ? (
               <View style={styles.saintPhotoFrame}>
                 <Image
@@ -880,14 +905,14 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
                 </AnimatedPressable>
               )}
             </View>
-          </View>
+          </View>}
 
           <Field
             label={copy.name}
             value={form.name}
             onChangeText={setName}
             placeholder={copy.namePh}
-            maxLength={100}
+            maxLength={saint ? 150 : 100}
             autoCapitalize="words"
             editable={!busy}
             accessibilityLabel={copy.name}
@@ -897,7 +922,7 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
             value={form.order}
             onChangeText={setOrder}
             placeholder={copy.orderPh}
-            maxLength={100}
+            maxLength={Math.max(100, saint?.order?.length || 0)}
             editable={!busy}
             accessibilityLabel={copy.order}
           />
@@ -906,7 +931,7 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
             value={form.city}
             onChangeText={setCity}
             placeholder={copy.cityPh}
-            maxLength={100}
+            maxLength={Math.max(100, saint?.city?.length || 0)}
             editable={!busy}
             accessibilityLabel={copy.city}
           />
@@ -915,7 +940,7 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
             value={form.note}
             onChangeText={setNote}
             placeholder={copy.notePh}
-            maxLength={100}
+            maxLength={saint ? 1500 : 100}
             editable={!busy}
             accessibilityLabel={copy.note}
           />
@@ -947,6 +972,7 @@ const AddSaintForm = React.memo(function AddSaintForm({ copy, addSaint, defaultC
       )}
     </View>
   );
+  return saint ? <Page title={t('edit_profile')} goBack={close}>{content}</Page> : content;
 });
 
 export function SaintsScreen({ goBack }) {
@@ -954,13 +980,14 @@ export function SaintsScreen({ goBack }) {
   const auth = useAuth();
   const actions = useAppActions();
   const { language, t, tp } = useI18n();
-  const { addSaint, uploadSaintPhoto, removeSaintPhoto } = actions;
+  const { addSaint, editSaint, uploadSaintPhoto, removeSaintPhoto } = actions;
 
   const currentUser = auth?.currentUser;
   const saintPhotoSource = actions?.saintPhotoSource || auth?.saintPhotoSource;
 
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [busySaintId, setBusySaintId] = useState(null);
+  const [editingSaint, setEditingSaint] = useState(null);
 
   const copy = SAINTS_COPY[language] || SAINTS_COPY.en;
   const admin = !!currentUser && canAdmin(currentUser.role);
@@ -987,7 +1014,7 @@ export function SaintsScreen({ goBack }) {
     const sadhvis = [];
     for (let i = 0; i < approvedSaints.length; i++) {
       const s = approvedSaints[i];
-      if (saintCategoryOf(s) === 'sadhvi') sadhvis.push(s);
+      if (isSadhviSaint(s)) sadhvis.push(s);
       else sadhus.push(s);
     }
     return { sadhuSaints: sadhus, sadhviSaints: sadhvis };
@@ -1146,9 +1173,9 @@ export function SaintsScreen({ goBack }) {
         return <SectionHeaderRow title={item.title} note={item.note} />;
       case 'addForm':
         return (
-          <AddSaintForm
+          <SaintForm
             copy={copy}
-            addSaint={addSaint}
+            onSave={addSaint}
             defaultCategory={categoryFilter === 'sadhvi' ? 'sadhvi' : 'sadhu'}
             t={t}
           />
@@ -1160,6 +1187,7 @@ export function SaintsScreen({ goBack }) {
             admin={admin}
             saintPhotoSource={saintPhotoSource}
             isBusy={busySaintId === item.saint.id}
+            onEdit={setEditingSaint}
             onPickPhoto={handlePickSaintPhoto}
             onRemovePhoto={handleRemoveSaintPhoto}
             t={t}
@@ -1181,6 +1209,25 @@ export function SaintsScreen({ goBack }) {
     handleRemoveSaintPhoto,
     t,
   ]);
+
+  if (admin && editingSaint) {
+    const close = () => setEditingSaint(null);
+    return (
+      <SaintForm
+        key={editingSaint.id}
+        copy={copy}
+        saint={editingSaint}
+        onSave={(data) => editSaint(editingSaint.id, data)}
+        onClose={close}
+        onUpdated={(category) => {
+          if (categoryFilter !== 'all') setCategoryFilter(category);
+          close();
+          Alert.alert(copy.updated);
+        }}
+        t={t}
+      />
+    );
+  }
 
   return (
     <ListPage title={t('saints_title')} goBack={goBack}>
