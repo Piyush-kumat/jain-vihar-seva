@@ -474,3 +474,20 @@ test('Admin Vihar completion persists across restarts, blocks participation, and
   assert.equal(reopened.state.vihars.find(v => v.id === 'active-v').completedAt, null);
   await h.call('register', member.token, { viharId: 'active-v' });
 });
+
+test('admin promotion updates existing pilot sessions and persists across restarts', async t => {
+  const h = harness(t, seedDb());
+  await h.start();
+  const owner = await h.call('login', null, { mobile: '9000000001', pin: '111111' });
+  const member = await h.call('login', null, { mobile: '9000000002', pin: '333333' });
+  const grant = { userId: member.currentUserId };
+  await h.call('members/promote', member.token, grant, 403);
+  await h.call('members/promote', owner.token, grant);
+  await h.call('members/promote', owner.token, grant, 409);
+  await h.call('saints', member.token, { name: 'Example Saint', category: 'sadhu' });
+  await h.stop();
+  await h.start();
+  const result = await h.call('state', member.token);
+  assert.equal(result.state.users.find(u => u.id === member.currentUserId).role, 'State Admin');
+  await h.call('members/promote', member.token, grant, 403);
+});

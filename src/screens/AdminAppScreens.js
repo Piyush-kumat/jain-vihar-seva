@@ -1,3 +1,4 @@
+import { matchesStartCity } from '../data/cities.mjs';
 import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { FlashList } from '@shopify/flash-list';
@@ -379,6 +380,7 @@ const ManageHeader = memo(function ManageHeader({
   onWithdraw,
 }) {
   const { t, tp, language } = useI18n();
+  const { currentUser } = useAuth();
   const sadhuLine = sadhuSummary(v, tp);
   const sadhviLine = sadhviSummary(v, tp);
   const slotInfo = START_SLOTS[v.startSlot] || null;
@@ -522,6 +524,8 @@ const ManageHeader = memo(function ManageHeader({
               />
             )}
           </>
+        ) : !matchesStartCity(currentUser?.city, v.startCity) ? (
+          <Text style={s.body}>{t('city_only', { city: v.startCity })}</Text>
         ) : (
           <>
             <Text style={s.body}>{t('not_on_roster_body')}</Text>
@@ -917,7 +921,7 @@ export function AdminPeopleScreen({ navigate }) {
   return (
     <ListPage title={t('tab_people_word')} right={ADMIN_CHIP} padded={false}>
       <View style={[s.searchBarWrap, { paddingHorizontal: hPad }]}>
-        <Text style={s.body}>{t('people_intro_body')}</Text>
+        <Text style={s.body}>{t(currentUser?.role === 'Super Admin' ? 'admin_people_intro' : 'people_intro_body')}</Text>
         <Field
           label={t('find_member_label')}
           placeholder={t('find_member_placeholder')}

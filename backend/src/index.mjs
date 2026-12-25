@@ -23,6 +23,7 @@ const ROUTE_METHODS = new Map([
   ['/signup', ['POST']],
   ['/logout', ['POST']],
   ['/profile', ['POST']],
+  ['/members/promote', ['POST']],
   ['/vihars', ['POST']],
   ['/vihars/edit', ['POST']],
   ['/vihars/delete', ['POST']],

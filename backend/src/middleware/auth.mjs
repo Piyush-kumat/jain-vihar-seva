@@ -13,7 +13,7 @@ export async function requireAuth(c, next) {
     const nowIso = new Date().toISOString();
     actor = await measure(c, 'db', () =>
       c.env.DB.prepare(
-        `SELECT s.id AS sessionId, u.id, u.role, r.version
+        `SELECT s.id AS sessionId, u.id, u.role, u.city, r.version
          FROM ba_session s
          JOIN users u ON u.id = s.userId
          CROSS JOIN app_revision r

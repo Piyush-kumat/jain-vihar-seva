@@ -75,7 +75,7 @@ function viharData(data, sanghs, editing = false, today = day()) {
   }
   const startCity = field(data.startCity, 'the starting city');
   check(Array.isArray(data.routeSegments) && data.routeSegments.length > 0 && data.routeSegments.length <= 100, 'Add a route.');
-  let destination = startCity;
+  let destination = optionalText(data.startPlace, 'the starting point') || startCity;
   let distanceKm = 0;
   const routeSegments = data.routeSegments.map((segment, index) => {
     const from = destination;

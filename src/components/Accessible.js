@@ -1,3 +1,4 @@
+import { matchesStartCity } from '../data/cities.mjs';
 import Text from './AppText';
 import React from 'react';
 import {
@@ -177,8 +178,9 @@ const RouteCardView = React.memo(function RouteCardView({
   const todayLabel = todayRec
     ? t(todayRec.verified ? 'marked_present_today' : 'checkin_awaiting_short')
     : t('registered_word');
+  const { currentUser } = useAuth();
   const action =
-    ended || todayRec || (joined && !active)
+    ended || todayRec || (joined ? !active : !matchesStartCity(currentUser?.city, vihar.startCity))
       ? t('action_view_details')
       : joined
         ? t('action_view_checkin')

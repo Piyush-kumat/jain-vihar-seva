@@ -1,3 +1,4 @@
+import { matchesStartCity } from '../data/cities.mjs';
 import { GoogleMapsButton, RoutePreview } from '../components/WalkingMap';
 import Text from '../components/AppText';
 import React, { memo, useCallback, useMemo, useState } from 'react';
@@ -969,6 +970,8 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
                 />
               )}
             </>
+          ) : !matchesStartCity(currentUser?.city, v.startCity) ? (
+            <Text style={styles.body}>{t('city_only', { city: v.startCity })}</Text>
           ) : (
             <>
               <Text style={styles.body}>{t('register_intro_body')}</Text>
@@ -987,6 +990,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
     v,
     feedback,
     userId,
+    currentUser?.city,
     ended,
     wide,
     t,

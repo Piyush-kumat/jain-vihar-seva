@@ -2,6 +2,7 @@ import Text from '../components/AppText';
 import { GoogleMapsButton, PlaceField, RoutePreview } from '../components/WalkingMap';
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   BackHandler,
   FlatList,
   Keyboard,
@@ -22,8 +23,8 @@ import { FlashList } from '@shopify/flash-list';
 import { ListPage, Page } from '../components/Accessible';
 import { AnimatedPressable, hapticError, hapticLight, hapticSelection, hapticSuccess, NoticeBanner } from '../components/motion';
 import { Avatar, EmptyState, Field, FormField, PrimaryButton, RoleBadge, SecondaryButton, StatCard, StatusBadge } from '../components/ui';
-import { useAppActions, useAppData, useI18n } from '../store/AppContext';
-import { COLORS, FONTS, formatDate, todayISO } from '../theme';
+import { useAppActions, useAppData, useAuth, useI18n } from '../store/AppContext';
+import { COLORS, FONTS, ROLES, canAdmin, formatDate, todayISO } from '../theme';
 
 // Admin-only screens used inside the admin shell (AdminAppScreens.js):
 // the member profile an admin opens, and the Add Vihar publish flow.
@@ -558,7 +559,41 @@ const MemberViharRow = memo(function MemberViharRow({ item, onPress, t }) {
   );
 });
 
+function PromoteMemberButton({ member }) {
+  const { t } = useI18n();
+  const { promoteMember } = useAppActions();
+  const [saving, setSaving] = useState(false);
+
+  async function promote() {
+    setSaving(true);
+    const result = await promoteMember(member.id);
+    setSaving(false);
+    if (result.ok) {
+      hapticSuccess();
+      Alert.alert(t('admin_added', { name: member.name }));
+    } else {
+      hapticError();
+      Alert.alert(result.error || t('try_again_btn'));
+    }
+  }
+
+  function confirm() {
+    const identity = [member.name, member.mobile].filter(Boolean).join(' · ');
+    Alert.alert(t('make_admin'), t('admin_confirm', { identity }), [
+      { text: t('cancel'), style: 'cancel' },
+      { text: t('make_admin'), onPress: promote },
+    ]);
+  }
+
+  return (
+    <PrimaryButton icon="shield-checkmark-outline" disabled={saving}
+      title={t(saving ? 'please_wait' : 'make_admin')} onPress={confirm} />
+  );
+}
+
 export function MemberScreen({ userId, goBack, navigate }) {
+  const { currentUser } = useAuth();
+  const isSuperAdmin = currentUser?.role === ROLES.SUPER_ADMIN;
   const { t, language } = useI18n();
   const { indexes, userById } = useAppData();
   const { memberPhotoSource } = useAppActions();
@@ -656,6 +691,9 @@ export function MemberScreen({ userId, goBack, navigate }) {
             <StatusBadge status={member.status} />
           </View>
           <Text style={s.meta}>{memberMeta}</Text>
+          {isSuperAdmin && member.status === 'approved' && !canAdmin(member.role) && (
+            <PromoteMemberButton member={member} />
+          )}
         </View>
 
         <View style={s.statsRow}>
@@ -668,7 +706,7 @@ export function MemberScreen({ userId, goBack, navigate }) {
         </Text>
       </View>
     );
-  }, [member, memberAvatarSource, joined.length, records.length, t, language]);
+  }, [isSuperAdmin, member, memberAvatarSource, joined.length, records.length, t, language]);
 
   const listEmpty = useMemo(() => (
     <EmptyState
@@ -1083,6 +1121,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const approvedSadhuSaints = indexes?.approvedSadhuSaints ?? EMPTY_LIST;
   const approvedSadhviSaints = indexes?.approvedSadhviSaints ?? EMPTY_LIST;
 
+  const firstStop = initial?.routeSegments?.[0];
   const [form, setForm] = useState(() => (initial ? {
     title: initial.title,
     sadhuName: initial.sadhuName || '',
@@ -1090,6 +1129,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     sadhviName: initial.sadhviName || '',
     sadhviCount: initial.sadhviCount != null ? String(initial.sadhviCount) : '',
     startCity: initial.startCity,
+    startPlace: firstStop?.pins || firstStop?.from !== initial.startCity ? firstStop?.from || '' : '',
     startDate: initial.startDate,
     endDate: initial.endDate,
     startSlot: initial.startSlot || '',
@@ -1103,6 +1143,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     sadhviName: '',
     sadhviCount: '',
     startCity: '',
+    startPlace: '',
     startDate: todayISO(),
     endDate: todayISO(),
     startSlot: '',
@@ -1157,7 +1198,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
   const changePlace = useCallback((index, text, point, meta) => {
     clearErrors();
     if (meta?.textOnly) {
-      if (index === -1) setForm(f => ({ ...f, startCity: text }));
+      if (index === -1) setForm(f => ({ ...f, startPlace: text }));
       else setRoute(rows => rows.map((row, i) => (i === index ? { ...row, to: text } : row)));
       return;
     }
@@ -1166,7 +1207,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       const prevStart = startPointRef.current;
       startPointRef.current = nextPoint;
       setStartPoint(nextPoint);
-      setForm(f => ({ ...f, startCity: text }));
+      setForm(f => ({ ...f, startPlace: text }));
       setRoute(rows => rows.map((row, i) => {
         if (i !== 0) return row;
         const oldPins = pinsForRow(rows, prevStart, 0);
@@ -1194,7 +1235,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     });
   }, [clearErrors]);
 
-  const onStartCityChange = useCallback(
+  const onStartPlaceChange = useCallback(
     (text, point, meta) => changePlace(-1, text, point, meta),
     [changePlace],
   );
@@ -1587,7 +1628,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     return sum + (Number.isFinite(n) && n > 0 ? n : 0);
   }, 0).toFixed(2)), [route]);
 
-  const startLabel = String(form.startCity || '').trim();
+  const startLabel = String(form.startPlace.trim() || form.startCity || '').trim();
   const isMultiDay = route.length > 1;
 
   const review = useMemo(() => {
@@ -1768,11 +1809,21 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
       {step === 3 && (
         <Section step="3" title={t('step_route_by_day')}>
           <Text style={s.meta}>{t('place_hint')} · {t('map_privacy')}</Text>
-          <PlaceField
+          <Field
             label={t('starting_city_word')}
             value={form.startCity}
+            maxLength={100}
+            onChangeText={startCity => {
+              clearErrors();
+              setForm(f => ({ ...f, startCity }));
+            }}
+          />
+          <Text style={s.meta}>{t('city_rule')}</Text>
+          <PlaceField
+            label={t('start_place')}
+            value={form.startPlace}
             point={startPoint}
-            onChange={onStartCityChange}
+            onChange={onStartPlaceChange}
           />
           {route.map((r, i) => {
             const originPt = originFor(route, startPoint, i);
@@ -1813,6 +1864,7 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
 
       {step === 4 && review && (
         <Section step="4" title={t(initial ? 'save_changes' : 'step_review_publish')}>
+          <ReviewRow icon="location-outline" label={t('starting_city_word')} value={form.startCity.trim()} />
           <ReviewRow icon="footsteps-outline" label={t('review_vihar_word')} value={review.viharSummary} />
           {!!review.sadhuSummary && (
             <ReviewRow icon="person-outline" label={t('sadhu_section_title')} value={review.sadhuSummary} />

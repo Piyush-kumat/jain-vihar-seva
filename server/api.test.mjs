@@ -32,6 +32,7 @@ test('Publishing, visibility, identity and registration survive a restart', asyn
   const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
   await call('state', null, undefined, 401);
   const admin = await call('login', null, { mobile, pin });
+  await call('profile', admin.token, { name: 'Organiser', mobile, city: 'Pune', state: 'Maharashtra' });
   // Clean start: only the seeded admin exists, with no mock records.
   assert.deepEqual(admin.state.users.map(u => u.id), [admin.currentUserId]);
   assert.equal(admin.state.vihars.length, 0);
@@ -214,6 +215,7 @@ test('Super admin can delete a Vihar with its related records atomically', async
   }
   const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
   const admin = await call('login', null, { mobile, pin });
+  await call('profile', admin.token, { name: 'Organiser', mobile, city: 'Pune', state: 'Maharashtra' });
   const member = await call('signup', null, { name: 'Delete Test', mobile: '8000000011', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
   const date = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
   const vihar = title => ({ title, startCity: 'Pune', startDate: date, endDate: '2099-12-31',
@@ -283,6 +285,7 @@ test('Both admins can mark and undo today attendance idempotently', async t => {
   }
   const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
   const admin = await call('login', null, { mobile, pin });
+  await call('profile', admin.token, { name: 'Organiser', mobile, city: 'Pune', state: 'Maharashtra' });
   const member = await call('signup', null, { name: 'Attendance Member', mobile: '8000000101', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
   const other = await call('signup', null, { name: 'Unregistered Member', mobile: '8000000102', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
   const stateAdmin = await call('signup', null, { name: 'State Admin', mobile: '8000000103', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
@@ -423,6 +426,7 @@ test('Members can withdraw and admins can remove participants with persistence',
   }
   const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
   const admin = await call('login', null, { mobile, pin });
+  await call('profile', admin.token, { name: 'Organiser', mobile, city: 'Pune', state: 'Maharashtra' });
   const member = await call('signup', null, { name: 'Sevak One', mobile: '8000000301', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
   const other = await call('signup', null, { name: 'Sevak Two', mobile: '8000000302', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
   const today = new Date(Date.now() + 330 * 60000).toISOString().slice(0, 10);
@@ -766,6 +770,7 @@ test('Pilot server parity: avatars, saint photos, Vihar completion, registered/p
 
   const [mobile, pin] = readFileSync(join(dir, 'admin.txt'), 'utf8').match(/\d+/g);
   const admin = await call('login', null, { mobile, pin });
+  await call('profile', admin.token, { name: 'Organiser', mobile, city: 'Pune', state: 'Maharashtra' });
   const m1 = await call('signup', null, { name: 'Sevak Alpha', mobile: '8000000901', pin: 'sample123', city: 'Pune', state: 'Maharashtra' });
   const m2 = await call('signup', null, { name: 'Sevak Beta', mobile: '8000000902', pin: 'sample123', city: 'Surat', state: 'Gujarat' });
 
@@ -881,6 +886,8 @@ test('Pilot server parity: avatars, saint photos, Vihar completion, registered/p
   const reopened = await call('vihars/complete', admin.token, { viharId: v.id, completed: false });
   assert.equal(reopened.state.vihars.find(row => row.id === v.id).status, 'active');
   assert.equal(reopened.state.vihars.find(row => row.id === v.id).completedAt, null);
+  await call('register', m2.token, { viharId: v.id, city: 'Pune' }, 403);
+  await call('profile', m2.token, { name: 'Sevak Beta', mobile: '8000000902', city: 'pune', state: 'Maharashtra' });
   await call('register', m2.token, { viharId: v.id });
 
   // 4. Public /.well-known/assetlinks.json & /v/:id

@@ -16,13 +16,34 @@ import {
   renderNotFoundViharHtml,
   renderPublicViharHtml,
 } from '../community-shared.mjs';
-import { requireAdmin, requireAuth } from '../middleware/auth.mjs';
+import { requireAdmin, requireAuth, requireSuperAdmin } from '../middleware/auth.mjs';
 import { jsonBody } from '../middleware/body.mjs';
 import { measure } from '../middleware/timing.mjs';
 
 export { parseImageDataUrl };
 
 const communityRoutes = new Hono();
+
+communityRoutes.post(
+  '/members/promote',
+  requireAuth,
+  requireSuperAdmin('Only super admins can add admins.'),
+  jsonBody(),
+  async c => {
+    const actor = c.get('actor');
+    const id = trimId(c.get('body').userId, 'Choose an eligible member.');
+    const sql = makeSql(c.env.DB);
+    const eligible = `id = ? AND status = 'approved' AND role NOT IN ('super_admin', 'state_admin')`;
+    const [, updated] = await measure(c, 'db', () => c.env.DB.batch([
+      sql(`INSERT INTO audit_logs(actor_id, action, entity_type, entity_id, details)
+           SELECT ?, 'grant_state_admin', 'user', id, role FROM users WHERE ${eligible}`, actor.id, id),
+      sql(`UPDATE users SET role = 'state_admin', updated_at = ? WHERE ${eligible} RETURNING id`,
+        new Date().toISOString(), id),
+    ]));
+    check(updated.results.length, 'Choose an eligible member.', 409);
+    return snapshotResponse(c, actor, { id });
+  },
+);
 
 function normalizeBlob(bytes) {
   if (bytes instanceof Uint8Array) return bytes;

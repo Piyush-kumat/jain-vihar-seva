@@ -662,6 +662,7 @@ function AppStoreProvider({ children }) {
   // 5. Actions context — stable callback identities across the app lifecycle
   const actionsValue = useMemo(() => ({
     signIn: (data, signup) => submit(signup ? '/signup' : '/login', data, { actionKey: 'auth', isAuth: true }),
+    promoteMember: userId => submit('/members/promote', { userId }, { actionKey: 'promote:' + userId }),
     updateProfile: (data) => submit('/profile', data, { actionKey: 'profile' }),
     uploadMyPhoto: (dataUrl) => submit('/me/photo', { dataUrl }, { actionKey: 'me:photo' }),
     removeMyPhoto: () => submit('/me/photo/remove', {}, { actionKey: 'me:photo' }),

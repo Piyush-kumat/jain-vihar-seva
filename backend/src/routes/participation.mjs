@@ -1,3 +1,4 @@
+import { matchesStartCity } from '../../../src/data/cities.mjs';
 import { Hono } from 'hono';
 import { makeSql, snapshotResponse } from '../db.mjs';
 import { check, fieldId, trimId } from '../rules.mjs';
@@ -18,16 +19,28 @@ participationRoutes.post('/register', requireAuth, jsonBody(), async c => {
   const viharId = fieldId(body.viharId);
   const v = await measure(c, 'db', () =>
     sql(
-      "SELECT id, start_date FROM vihars WHERE id = ? AND approval_status = 'approved' AND status NOT IN ('cancelled', 'completed') AND completed_at IS NULL AND end_date >= ?",
+      "SELECT id, start_city FROM vihars WHERE id = ? AND approval_status = 'approved' AND status NOT IN ('cancelled', 'completed') AND completed_at IS NULL AND end_date >= ?",
       viharId,
       today,
     ).first(),
   );
   check(v, 'This Vihar is no longer open.');
 
-  await measure(c, 'db', () =>
-    sql('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)', uuid(), v.id, actor.id).run(),
+  check(matchesStartCity(actor.city, v.start_city), 'Your profile city must match the starting city.', 403);
+
+  // Recheck both stored values at insert time in case the profile or route changed.
+  const registration = await measure(c, 'db', () =>
+    sql(
+      `INSERT INTO registrations(id, vihar_id, user_id)
+       SELECT ?, v.id, u.id FROM vihars v JOIN users u ON u.id = ?
+       WHERE v.id = ? AND u.city = ? AND v.start_city = ? AND u.status = 'approved'
+         AND v.approval_status = 'approved' AND v.status NOT IN ('cancelled', 'completed')
+         AND v.completed_at IS NULL AND v.end_date >= ?
+       RETURNING id`,
+      uuid(), actor.id, v.id, actor.city, v.start_city, today,
+    ).first(),
   );
+  check(registration, 'This Vihar is no longer open.', 409);
   return snapshotResponse(c, actor);
 });
 

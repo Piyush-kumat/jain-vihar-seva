@@ -6,6 +6,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { FlashList } from '@shopify/flash-list';
 import { COLORS, FONTS, canAdmin, formatDate, todayISO } from '../theme';
 import { isSadhviSaint } from '../store/indexes';
+import { matchesStartCity, normalizeCity } from '../data/cities.mjs';
 import { useAppActions, useAppData, useAuth, useI18n } from '../store/AppContext';
 import {
   Avatar,
@@ -30,10 +31,6 @@ import { callMobile, openWhatsAppChat, pickSaintPhotoDataUrl } from '../services
 
 const EMPTY_LIST = [];
 const CLEAR_HIT_SLOP = { top: 8, bottom: 8, left: 8, right: 8 };
-
-function normCity(value) {
-  return String(value || '').trim().toLowerCase();
-}
 
 function digitsOnly(value) {
   return String(value || '').replace(/\D/g, '');
@@ -102,6 +99,9 @@ const CheckInViharCard = React.memo(function CheckInViharCard({
   language,
   t,
 }) {
+  const { currentUser } = useAuth();
+  const eligible = matchesStartCity(currentUser?.city, vihar.startCity);
+  const action = t(eligible ? 'action_view_register' : 'action_view_details');
   const handleCheckIn = useCallback(() => onCheckIn(vihar.id), [onCheckIn, vihar.id]);
   const handleOpen = useCallback(() => onOpenVihar(vihar.id), [onOpenVihar, vihar.id]);
 
@@ -134,7 +134,7 @@ const CheckInViharCard = React.memo(function CheckInViharCard({
           color={registered ? COLORS.green : COLORS.muted}
         />
         <Text style={registered ? styles.secondaryStrong : styles.secondary}>
-          {registered ? t('you_are_registered') : t('register_before_checkin')}
+          {registered ? t('you_are_registered') : eligible ? t('register_before_checkin') : t('city_only', { city: vihar.startCity })}
         </Text>
       </View>
 
@@ -164,9 +164,9 @@ const CheckInViharCard = React.memo(function CheckInViharCard({
         />
       ) : (
         <SecondaryButton
-          title={t('action_view_register')}
+          title={action}
           onPress={handleOpen}
-          accessibilityLabel={`${t('action_view_register')} ${vihar.title}`}
+          accessibilityLabel={`${action} ${vihar.title}`}
           style={styles.secondaryAction}
         />
       )}
@@ -1349,7 +1349,7 @@ export function SevaksScreen({ goBack, fromTab }) {
   const memberPhotoSource = actions?.memberPhotoSource || auth?.memberPhotoSource;
 
   const myCityRaw = String(currentUser?.city || '').trim();
-  const myCityNorm = normCity(myCityRaw);
+  const myCityNorm = normalizeCity(myCityRaw);
 
   const [cityFilter, setCityFilter] = useState(() => (myCityNorm ? 'myCity' : 'all'));
   const [query, setQuery] = useState('');
@@ -1366,7 +1366,7 @@ export function SevaksScreen({ goBack, fromTab }) {
   const searchableUsers = useMemo(
     () => approvedUsers.map((u) => ({
       user: u,
-      cityNorm: normCity(u.city),
+      cityNorm: normalizeCity(u.city),
       haystack: [u.name, u.city, u.mobile].filter(Boolean).join(' ').toLowerCase(),
       mobileDigits: digitsOnly(u.mobile),
     })),

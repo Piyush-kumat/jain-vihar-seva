@@ -1606,12 +1606,27 @@ test('admin mark Vihar completed/reopen, completion guards, and registeredUserId
   assert.equal(reopenedVihar.completedAt, null);
   assert.equal(reopenedVihar.completedBy, null);
 
-  // After reopening, member2 can register and admin can mark them present
+  // The saved profile determines eligibility even when a shared link or old client supplies a city.
+  await call('register', { viharId: created.id, city: 'Pune' }, member2.token, 403);
+  await call('profile', { name: 'Sevak Two', mobile: '9000000122', city: '  pUNE ', state: 'Maharashtra' }, member2.token);
   await call('register', { viharId: created.id }, member2.token);
   const afterPresent = await call('attendance/admin', { viharId: created.id, userId: member2.currentUserId, present: true }, admin.token);
   const updatedV = afterPresent.state.vihars.find(v => v.id === created.id);
   assert.equal(updatedV.registeredUserIds.length, 3);
   assert.deepEqual([...updatedV.presentUserIds].sort(), [member1.currentUserId, member2.currentUserId].sort());
+
+  const remote = await call('vihars', {
+    title: 'Remote walk', startDate: today, endDate: today, startSlot: 'morning',
+    sanghId: 'SANGH001', startCity: 'Navi Mumbai', startPlace: 'Temple, Sector 6',
+    routeSegments: [{ to: 'Station', km: 3 }],
+  }, admin.token);
+  const walk = remote.state.vihars.find(v => v.id === remote.id);
+  assert.deepEqual(walk.registeredUserIds, []);
+  assert.equal(walk.routeSegments[0].from, 'Temple, Sector 6');
+  await call('register', { viharId: remote.id }, admin.token, 403);
+  await call('profile', { name: 'Sevak Two', mobile: '9000000122', city: 'NAVI   MUMBAI', state: 'Maharashtra' }, member2.token);
+  const joined = await call('register', { viharId: remote.id }, member2.token);
+  assert.equal(joined.state.registrations.length, 2);
 
   // Past-date Vihar cannot be reopened
   db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km,created_by)
@@ -1714,4 +1729,39 @@ test('public /.well-known/assetlinks.json and /v/:id OG share page (XSS-safe, no
     const bodyText = await r.text();
     assert.match(bodyText, /Vihar not found/i);
   }
+});
+
+test('only a super admin can grant State Admin access to an approved member', async t => {
+  const { db, DB, BETTER_AUTH_SECRET } = createInstrumentedHarness(t);
+  async function post(path, data, token, status = 200) {
+    const response = await worker.fetch(new Request('https://local/' + path, {
+      method: 'POST',
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+      body: JSON.stringify(data),
+    }), { DB, BETTER_AUTH_SECRET });
+    const result = await response.json();
+    assert.equal(response.status, status, result.error || path);
+    return result;
+  }
+  const profile = { name: 'Example', city: 'Pune', state: 'Maharashtra', password: 'Six!42' };
+  const owner = await post('signup', { ...profile, mobile: '9000000031' });
+  const member = await post('signup', { ...profile, mobile: '9000000032' });
+  db.prepare("UPDATE users SET role='super_admin' WHERE id=?").run(owner.currentUserId);
+  const grant = { userId: member.currentUserId, role: 'super_admin' };
+  await post('members/promote', grant, null, 401);
+  await post('members/promote', grant, member.token, 403);
+  await post('members/promote', { userId: owner.currentUserId }, owner.token, 409);
+  await post('members/promote', { userId: 'missing' }, owner.token, 409);
+  db.prepare("UPDATE users SET status='suspended' WHERE id=?").run(member.currentUserId);
+  await post('members/promote', grant, owner.token, 409);
+  db.prepare("UPDATE users SET status='approved' WHERE id=?").run(member.currentUserId);
+  const result = await post('members/promote', grant, owner.token);
+  assert.equal(result.state.users.find(u => u.id === member.currentUserId).role, 'State Admin');
+  await post('members/promote', grant, owner.token, 409);
+  await post('members/promote', grant, member.token, 403);
+  await post('saints', { name: 'Example Saint', category: 'sadhu' }, member.token);
+  const logs = db.prepare("SELECT * FROM audit_logs WHERE action='grant_state_admin'").all();
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0].actor_id, owner.currentUserId);
+  assert.equal(logs[0].entity_id, member.currentUserId);
 });

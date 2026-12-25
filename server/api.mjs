@@ -1,3 +1,4 @@
+import { matchesStartCity } from '../src/data/cities.mjs';
 import { regionSet } from '../src/data/regions.mjs';
 import { day, check, field, viharData } from '../backend/src/rules.mjs';
 import { matchesIfNoneMatch } from '../backend/src/db.mjs';
@@ -62,7 +63,7 @@ export function createApi(directory) {
     db.meta = { ...db.meta, cleanStartV1: true };
     repaired = true;
   }
-  const users = new Set(state.users.map(u => u.id));
+  const users = new Map(state.users.map(u => [u.id, u]));
   const trips = new Map(state.vihars.map(v => [v.id, v]));
   for (const id of Object.keys(db.credentials)) {
     if (!users.has(id)) {
@@ -92,7 +93,7 @@ export function createApi(directory) {
   state.registrations = nextRegistrations;
   const today = day();
   for (const v of state.vihars) {
-    if (v.approvalStatus === 'approved' && users.has(v.createdBy)) {
+    if (v.approvalStatus === 'approved' && matchesStartCity(users.get(v.createdBy)?.city, v.startCity)) {
       const key = pairKey(v.id, v.createdBy);
       if (!registered.has(key)) {
         state.registrations.push({ userId: v.createdBy, viharId: v.id, id: randomUUID(), createdAt: today });
@@ -414,8 +415,20 @@ export function createApi(directory) {
     }
     let id;
     let updatedActor;
+    let promotedMember;
     if (route === 'POST /logout') {
       delete next.sessions[key];
+    } else if (route === 'POST /members/promote') {
+      check(actor.role === ROLES.SUPER_ADMIN, 'Only super admins can add admins.', 403);
+      id = trimId(body.userId, 'Choose an eligible member.');
+      const member = profiles.get(id);
+      check(member?.status === 'approved' && !canAdmin(member.role), 'Choose an eligible member.', 409);
+      promotedMember = { ...member, role: ROLES.STATE_ADMIN };
+      state.users = state.users.map(user => user.id === id ? promotedMember : user);
+      state.auditLog = [...state.auditLog, {
+        id: randomUUID(), actorId: actor.id, action: 'grant_state_admin', entityType: 'user',
+        entityId: id, details: member.role, createdAt: new Date().toISOString(),
+      }];
     } else if (route === 'POST /profile') {
       const name = field(body.name, 'your name');
       const city = field(body.city, 'your city');
@@ -484,9 +497,9 @@ export function createApi(directory) {
         state.vihars = state.vihars.slice();
         state.registrations = state.registrations.slice();
         state.vihars.unshift({ ...data, id, approvalStatus: 'approved', createdBy: actor.id });
-        // Publishing counts the admin as a participant from the start: they
-        // appear in the roster and can check in without registering.
-        state.registrations.push({ id: randomUUID(), userId: actor.id, viharId: id, createdAt: day() });
+        if (matchesStartCity(actor.city, data.startCity)) {
+          state.registrations.push({ id: randomUUID(), userId: actor.id, viharId: id, createdAt: day() });
+        }
       }
     } else if (
       route === 'POST /vihars/complete' ||
@@ -683,6 +696,7 @@ export function createApi(directory) {
       const registered = state.registrations.some(matches);
       const record = { id: randomUUID(), userId: actor.id, viharId: v.id };
       if (route === 'POST /register') {
+        check(matchesStartCity(actor.city, v.startCity), 'Your profile city must match the starting city.', 403);
         check(!registered, 'You are already registered.', 409);
         state.registrations = state.registrations.slice();
         state.registrations.push({ ...record, createdAt: date });
@@ -694,6 +708,10 @@ export function createApi(directory) {
       }
     } else check(false, 'Unknown request.', 404);
     commit(next);
+    if (promotedMember) {
+      profiles.set(id, promotedMember);
+      if (promotedMember.mobile) byMobile.set(promotedMember.mobile, promotedMember);
+    }
     if (updatedActor) {
       if (actor.mobile !== updatedActor.mobile) byMobile.delete(actor.mobile);
       byMobile.set(updatedActor.mobile, updatedActor);

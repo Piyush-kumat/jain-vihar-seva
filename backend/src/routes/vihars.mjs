@@ -1,3 +1,4 @@
+import { matchesStartCity } from '../../../src/data/cities.mjs';
 import { Hono } from 'hono';
 import { makeSql, snapshotResponse } from '../db.mjs';
 import { check, fieldId, trimId, viharData } from '../rules.mjs';
@@ -49,7 +50,10 @@ viharRoutes.post(
           v.startSlot,
           actor.id,
         ),
-        sql('INSERT INTO registrations(id,vihar_id,user_id) VALUES(?,?,?)', uuid(), id, actor.id),
+        ...(matchesStartCity(actor.city, v.startCity) ? [
+          sql('INSERT INTO registrations(id,vihar_id,user_id) SELECT ?,?,id FROM users WHERE id=? AND city=?',
+            uuid(), id, actor.id, actor.city),
+        ] : []),
         sql(
           `INSERT INTO routes(vihar_id,day_number,from_city,to_city,distance_km,pins)
            SELECT ?,value->>'day',value->>'from',value->>'to',value->>'km',value->'pins' FROM json_each(?)`,
