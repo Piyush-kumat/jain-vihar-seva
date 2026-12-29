@@ -133,19 +133,6 @@ export function buildStateIndexes(state) {
     if (!a || a.viharId == null || a.userId == null) continue;
     pushToMapList(attByVihar, a.viharId, a);
     pushToMapList(attByUser, a.userId, a);
-    getOrCreateCounts(userCountsMap, a.userId).attended += 1;
-
-    let userSet = attUsersByVihar.get(a.viharId);
-    if (!userSet) {
-      userSet = new Set();
-      attUsersByVihar.set(a.viharId, userSet);
-    }
-    if (!userSet.has(a.userId)) {
-      userSet.add(a.userId);
-      uniqueAttPairCount += 1;
-      getOrCreateCounts(viharCountsMap, a.viharId).attended += 1;
-    }
-
     if (a.date != null) {
       const dateKey = `${a.viharId}:${a.userId}:${a.date}`;
       const existing = attByViharUserDate.get(dateKey);
@@ -154,8 +141,18 @@ export function buildStateIndexes(state) {
       }
     }
 
-    if (a.verified) {
-      verifiedViharUserKeys.add(`${a.viharId}:${a.userId}`);
+    if (!a.verified) continue;
+    verifiedViharUserKeys.add(`${a.viharId}:${a.userId}`);
+    let userSet = attUsersByVihar.get(a.viharId);
+    if (!userSet) {
+      userSet = new Set();
+      attUsersByVihar.set(a.viharId, userSet);
+    }
+    if (!userSet.has(a.userId)) {
+      userSet.add(a.userId);
+      uniqueAttPairCount += 1;
+      getOrCreateCounts(userCountsMap, a.userId).attended += 1;
+      getOrCreateCounts(viharCountsMap, a.viharId).attended += 1;
     }
   }
 
@@ -180,4 +177,20 @@ export function buildStateIndexes(state) {
     approvedSadhviSaints,
     approvedSanghs,
   };
+}
+
+// Keep daily records intact. A registration with no check-in still belongs in history.
+export function personalHistory(indexes, userId) {
+  const rows = [...(indexes.attByUser.get(userId) || [])];
+  const seen = new Set(rows.map(row => row.viharId));
+  for (const {viharId} of indexes.regsByUser.get(userId) || []) {
+    const vihar = indexes.viharsById.get(viharId);
+    if (!vihar || seen.has(viharId)) continue;
+    seen.add(viharId);
+    rows.push({
+      id: 'registration:' + viharId, viharId, userId, date: vihar.startDate,
+      registrationOnly: true, ended: vihar.status === 'completed',
+    });
+  }
+  return rows.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
 }

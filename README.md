@@ -22,7 +22,7 @@ Walking distances are estimates from the FOSSGIS public pedestrian routing servi
 
 ## Admin and participant workflows
 
-Admins land on Dashboard. Use Add to review the route and publish. The publisher joins automatically and still checks in each day. Open Vihars to manage the roster or People to review a member’s activity.
+Admins land on Dashboard. Use Add to review the route and publish. Publishers register separately if they are walking. In the roster, select a date to mark or undo attendance, including after completion. History retains registrations and daily check-ins. Each Vihar with verified attendance counts once on the profile. Open Vihars to manage the roster or People to review a member’s activity.
 
 Members open Vihar to register, then check in during the event. Profile contains attendance, history and notifications. Admins open **Vihars → Manage Vihar** to edit details and mark registered participants present during an active Vihar. Undo removes today’s attendance. Only a Super Admin can delete a Vihar, including its roster and attendance.
 

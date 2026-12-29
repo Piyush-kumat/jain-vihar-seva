@@ -703,9 +703,9 @@ function AppStoreProvider({ children }) {
     removeSaintPhoto: (saintId) => submit('/saints/photo/remove', { saintId }, {
       actionKey: 'saint:photo:' + saintId,
     }),
-    setPresent: (viharId, userId, present) => submit('/attendance/admin', { viharId, userId, present }, {
+    setPresent: (viharId, userId, present, date) => submit('/attendance/admin', { viharId, userId, present, date }, {
       actionKey: 'att:' + viharId + ':' + userId,
-      optimisticPatch: (snap) => patchSetPresent(snap, viharId, userId, present),
+      optimisticPatch: date && date !== todayISO() ? undefined : (snap) => patchSetPresent(snap, viharId, userId, present),
     }),
     markAttendance: (viharId) => submit('/attendance', { viharId }, {
       actionKey: 'att:' + viharId,

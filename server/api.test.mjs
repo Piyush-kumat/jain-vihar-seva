@@ -89,11 +89,9 @@ test('Publishing, visibility, identity and registration survive a restart', asyn
   assert.equal(published.schedule, data.schedule);
   assert.equal(published.routeNote, data.routeNote);
   assert(!user.state.vihars.some(v => v.approvalStatus !== 'approved'));
-  // The publishing admin is counted as the first participant at once and
-  // can check in without a separate registration step.
   const rosterAfterPublish = (await call('state', admin.token)).state.registrations.filter(r => r.viharId === id);
-  assert.deepEqual(rosterAfterPublish.map(r => r.userId), [admin.currentUserId]);
-  assert.equal(rosterAfterPublish[0].createdAt, date);
+  assert.deepEqual(rosterAfterPublish, []);
+  await call('register', admin.token, { viharId: id });
   await call('attendance', admin.token, { viharId: id });
   await call('attendance', admin.token, { viharId: id }, 409);
   await call('register', admin.token, { viharId: id }, 409);
@@ -222,6 +220,8 @@ test('Super admin can delete a Vihar with its related records atomically', async
     sanghId: 'SANGH001', schedule: '6 am', routeNote: 'Meet at gate', routeSegments: [{ to: 'Stop', km: 5 }] });
   const doomed = (await call('vihars', admin.token, vihar('Doomed Vihar'))).id;
   const kept = (await call('vihars', admin.token, vihar('Kept Vihar'))).id;
+  await call('register', admin.token, { viharId: doomed });
+  await call('register', admin.token, { viharId: kept });
   await call('register', member.token, { viharId: doomed });
   await call('register', member.token, { viharId: kept });
   await call('attendance', member.token, { viharId: doomed });
@@ -330,6 +330,7 @@ test('Both admins can mark and undo today attendance idempotently', async t => {
   writeFileSync(join(dir, 'pilot.json'), JSON.stringify(db));
   await start();
 
+  await call('register', admin.token, {viharId:active});
   const byStateAdmin = await mark(stateAdmin.token, { viharId: active, userId: admin.currentUserId, present: true });
   assert.ok(byStateAdmin.id);
   assert.equal(rowsFor(byStateAdmin, active, admin.currentUserId).length, 1);
@@ -435,6 +436,7 @@ test('Members can withdraw and admins can remove participants with persistence',
     sanghId: 'SANGH001', schedule: '6 am', routeNote: 'Meet at gate', routeSegments: [{ to: 'Temple', km: 5 }],
   });
 
+  await call('register', admin.token, { viharId: id });
   // Member registers, checks in unverified, withdraws cleanly, and re-registers.
   await call('register', member.token, { viharId: id });
   await call('attendance', member.token, { viharId: id });
@@ -873,7 +875,7 @@ test('Pilot server parity: avatars, saint photos, Vihar completion, registered/p
   await call('attendance/admin', admin.token, { viharId: v.id, userId: m1.currentUserId, present: true });
   const m2State = await call('state', m2.token);
   const vFromM2 = m2State.state.vihars.find(row => row.id === v.id);
-  assert.deepEqual([...vFromM2.registeredUserIds].sort(), [admin.currentUserId, m1.currentUserId].sort());
+  assert.deepEqual([...vFromM2.registeredUserIds].sort(), [m1.currentUserId].sort());
   assert.deepEqual(vFromM2.presentUserIds, [m1.currentUserId]);
 
   await call('vihars/complete', m1.token, { viharId: v.id }, 403);

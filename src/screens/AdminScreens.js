@@ -508,26 +508,6 @@ const SaintSectionCard = memo(function SaintSectionCard({
   );
 });
 
-const SanghRadioRow = memo(function SanghRadioRow({ id, name, selected, onSelect }) {
-  const handlePress = useCallback(() => {
-    hapticSelection();
-    onSelect(id);
-  }, [onSelect, id]);
-
-  return (
-    <AnimatedPressable
-      accessibilityRole="radio"
-      accessibilityState={selected ? A11Y_CHECKED : A11Y_UNCHECKED}
-      accessibilityLabel={name}
-      style={s.radio}
-      onPress={handlePress}
-    >
-      <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={26} color={COLORS.primaryDeep} />
-      <Text style={[s.body, s.flex1]}>{name}</Text>
-    </AnimatedPressable>
-  );
-});
-
 const MemberViharRow = memo(function MemberViharRow({ item, onPress, t }) {
   const regText = t('registered_on', { date: item.registeredDate });
   const statusText = item.checkInCount > 0
@@ -624,6 +604,7 @@ export function MemberScreen({ userId, goBack, navigate }) {
     const datesMap = new Map();
     for (let i = 0; i < records.length; i++) {
       const a = records[i];
+      if (!a.verified) continue;
       const vid = a.viharId;
       countMap.set(vid, (countMap.get(vid) || 0) + 1);
       const formatted = formatDate(a.date, language);
@@ -698,7 +679,7 @@ export function MemberScreen({ userId, goBack, navigate }) {
 
         <View style={s.statsRow}>
           <StatCard value={joined.length} label={t('vihars_joined_word')} icon="footsteps-outline" />
-          <StatCard value={records.length} label={t('stat_checkins_word')} icon="checkmark-circle-outline" />
+          <StatCard value={attCountByVihar.size} label={t('attended_word')} icon="checkmark-circle-outline" />
         </View>
 
         <Text style={s.heading} accessibilityRole="header">
@@ -706,7 +687,7 @@ export function MemberScreen({ userId, goBack, navigate }) {
         </Text>
       </View>
     );
-  }, [isSuperAdmin, member, memberAvatarSource, joined.length, records.length, t, language]);
+  }, [isSuperAdmin, member, memberAvatarSource, joined.length, attCountByVihar.size, t, language]);
 
   const listEmpty = useMemo(() => (
     <EmptyState
@@ -1480,11 +1461,6 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
     clearErrors();
   }, [clearErrors]);
 
-  const onSelectSangh = useCallback(id => {
-    setForm(f => (f.sanghId === id ? f : { ...f, sanghId: id }));
-    clearErrors();
-  }, [clearErrors]);
-
   const openStartDatePicker = useCallback(() => {
     hapticLight();
     setSlotOpen(false);
@@ -1756,16 +1732,6 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
             decDisabled={sadhviDecDisabled}
             incDisabled={sadhviIncDisabled}
           />
-          <Text style={s.title}>{t('organising_sangh_word')}</Text>
-          {sanghs.map(sg => (
-            <SanghRadioRow
-              key={sg.id}
-              id={sg.id}
-              name={sg.name}
-              selected={sg.id === form.sanghId}
-              onSelect={onSelectSangh}
-            />
-          ))}
         </Section>
       )}
 
@@ -1872,7 +1838,6 @@ export function PublishScreen({ active, goBack, onPublished, initial }) {
           {!!review.sadhviSummary && (
             <ReviewRow icon="flower-outline" label={t('sadhvi_section_title')} value={review.sadhviSummary} />
           )}
-          <ReviewRow icon="people-outline" label={t('organising_sangh_word')} value={sangh?.name || t('not_chosen_yet')} />
           <ReviewRow icon="calendar-outline" label={t('dates_word')} value={review.dates} />
           <ReviewRow icon="time-outline" label={t('assembly_schedule_title')} value={review.assembly} />
           {!initial && (

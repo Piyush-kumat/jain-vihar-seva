@@ -1,3 +1,4 @@
+import { lastAttendanceDate } from '../data/attendanceDates.mjs';
 import { matchesStartCity } from '../data/cities.mjs';
 import React, { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, BackHandler, StyleSheet, useWindowDimensions, View } from 'react-native';
@@ -248,7 +249,7 @@ const RosterItem = memo(function RosterItem({
   person,
   isOrganiser,
   isMe,
-  active,
+  canRecord,
   ended,
   attended,
   hasRecord,
@@ -270,7 +271,7 @@ const RosterItem = memo(function RosterItem({
   const handleUndo = useCallback(() => onToggleAttendance(person, false), [onToggleAttendance, person]);
   const handleRemove = useCallback(() => onRemove(person), [onRemove, person]);
   const label = attended
-    ? t(active ? 'present_today' : 'attended_word')
+    ? t('marked_present_word')
     : t(hasRecord ? 'awaiting_admin' : 'registered_status_word');
   return (
     <View style={[s.cardSlice, isLast && s.cardBottom]}>
@@ -295,7 +296,7 @@ const RosterItem = memo(function RosterItem({
             <Ionicons accessible={false} name="chevron-forward" size={24} color={COLORS.primaryDeep} />
           </View>
         </AnimatedPressable>
-        {active && (attended ? (
+        {canRecord && (attended ? (
           <SecondaryButton
             title={t('undo_present')}
             accessibilityLabel={t('undo_present') + ' · ' + person.name}
@@ -358,10 +359,8 @@ const ManageHeader = memo(function ManageHeader({
   status,
   active,
   ended,
-  sanghName,
-  isOrganiser,
   registered,
-  todayAttended,
+  todayRecord,
   hasVerifiedSelfAtt,
   feedback,
   showShareBanner,
@@ -442,7 +441,6 @@ const ManageHeader = memo(function ManageHeader({
           <ManageRow icon="flower-outline" label={t('sadhvi_section_title')} value={sadhviLine} />
         )}
         <ManageRow icon="calendar-outline" label={t('dates_word')} value={dateRangeValue} />
-        <ManageRow icon="people-outline" label={t('organising_sangh_word')} value={sanghName} />
         <ManageRow icon="time-outline" label={t('assembly_schedule_title')} value={assemblyText || t('schedule_tba')} />
         <GoogleMapsButton vihar={v} />
         <SecondaryButton icon="create-outline" title={t('edit_vihar')} onPress={onEdit} />
@@ -499,22 +497,20 @@ const ManageHeader = memo(function ManageHeader({
             <View style={s.youRow}>
               <Ionicons accessible={false} name="checkmark-circle" size={24} color={COLORS.green} />
               <Text style={s.youText}>
-                {isOrganiser
-                  ? t('organiser_auto_short')
-                  : t('you_registered_body')}
+                {t('you_registered_body')}
               </Text>
             </View>
-            {todayAttended ? (
+            {todayRecord ? (
               <View style={s.youRow}>
-                <Ionicons accessible={false} name="calendar-outline" size={24} color={COLORS.green} />
-                <Text style={s.youText}>{t('today_verified_body')}</Text>
+                <Ionicons accessible={false} name={todayRecord.verified ? 'calendar-outline' : 'time-outline'} size={24} color={todayRecord.verified ? COLORS.green : COLORS.muted} />
+                <Text style={todayRecord.verified ? s.youText : s.body}>{t(todayRecord.verified ? 'today_verified_body' : 'today_awaiting_confirm_body')}</Text>
               </View>
             ) : !active ? (
               <Text style={s.meta}>{t('checkin_opens_on', { date: formatDate(v.startDate, language) })}</Text>
             ) : (
               <PrimaryButton title={t('check_in_today_btn')} disabled={!!feedback?.busy} onPress={onCheckIn} />
             )}
-            {!isOrganiser && !hasVerifiedSelfAtt && (
+            {!hasVerifiedSelfAtt && (
               <SecondaryButton
                 danger
                 icon="exit-outline"
@@ -684,7 +680,7 @@ export function AdminDashboardScreen({ navigate }) {
       <View style={s.statsRow}>
         <StatCard value={vihars.length} label={t('stat_published_word')} icon="footsteps-outline" />
         <StatCard value={registrationsCount} label={t('stat_registered_word')} icon="people-outline" />
-        <StatCard value={checkedInCount} label={t('stat_checked_in_word')} icon="checkmark-circle-outline" />
+        <StatCard value={checkedInCount} label={t('attended_word')} icon="checkmark-circle-outline" />
       </View>
 
       {featured ? (
@@ -991,6 +987,10 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     return found && found.approvalStatus === 'approved' ? found : null;
   }, [indexes, viharId]);
 
+  const [chosenDate, chooseDate] = useState(null);
+  const lastDate = v && lastAttendanceDate(v.endDate, v.completedAt, today);
+  const rosterDate = v && chosenDate >= v.startDate && chosenDate <= lastDate ? chosenDate : lastDate;
+  const canRecord = !!v && rosterDate >= v.startDate;
   const viharRegs = indexes?.regsByVihar?.get(viharId) || EMPTY_LIST;
   const viharAtt = indexes?.attByVihar?.get(viharId) || EMPTY_LIST;
   const usersById = indexes?.usersById;
@@ -1003,7 +1003,6 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
   const canReopen = Boolean(
     v && v.status === 'completed' && v.completedAt && v.endDate && v.endDate >= today,
   );
-  const isOrganiser = !!v?.createdBy && v.createdBy === currentUser?.id;
   const registered = !!(v && currentUser && isRegistered(v.id, currentUser.id));
 
   const sanghName = useMemo(
@@ -1011,8 +1010,8 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     [indexes, v],
   );
 
-  const todayAttended = !!(
-    v && currentUser && indexes?.attByViharUserDate?.has(`${v.id}:${currentUser.id}:${today}`)
+  const todayRecord = (
+    v && currentUser && indexes?.attByViharUserDate?.get(`${v.id}:${currentUser.id}:${today}`)
   );
   const hasVerifiedSelfAtt = !!(
     v && currentUser && indexes?.verifiedViharUserKeys?.has(`${v.id}:${currentUser.id}`)
@@ -1032,14 +1031,14 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     const map = new Map();
     for (let i = 0; i < viharAtt.length; i++) {
       const a = viharAtt[i];
-      if (active && a.date !== today) continue;
+      if (a.date !== rosterDate) continue;
       const prev = map.get(a.userId);
       if (!prev || (!prev.verified && a.verified)) {
         map.set(a.userId, a);
       }
     }
     return map;
-  }, [viharAtt, active, today]);
+  }, [viharAtt, rosterDate]);
 
   const presentCount = useMemo(() => {
     let count = 0;
@@ -1332,7 +1331,7 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     if (!v) return;
     const save = async () => {
       setFeedback({ busy: true, ok: true });
-      const result = await setPresent(v.id, person.id, present);
+      const result = await setPresent(v.id, person.id, present, rosterDate);
       setFeedback(null);
       if (result.ok) {
         hapticSuccess();
@@ -1342,15 +1341,16 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
       }
     };
     hapticSelection();
-    if (present) {
+    if (present && active && rosterDate === today) {
       save();
       return;
     }
-    Alert.alert(t('undo_present'), person.name, [
+    const action = t(present ? 'mark_present' : 'undo_present');
+    Alert.alert(action, person.name + ' · ' + formatDate(rosterDate, language), [
       { text: t('cancel'), style: 'cancel' },
-      { text: t('undo_present'), style: 'destructive', onPress: save },
+      { text: action, style: present ? 'default' : 'destructive', onPress: save },
     ]);
-  }, [v, setPresent, t]);
+  }, [v, setPresent, t, active, rosterDate, today, language]);
 
   const act = useCallback(async action => {
     if (!v) return;
@@ -1468,9 +1468,10 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     photoBusy,
     photoNote,
     deleting,
+    rosterDate, lastDate, canRecord,
     presentCount,
     registered,
-    todayAttended,
+    todayRecord,
     hasVerifiedSelfAtt,
     language,
     userId: currentUser?.id,
@@ -1485,9 +1486,10 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     photoBusy,
     photoNote,
     deleting,
+    rosterDate, lastDate, canRecord,
     presentCount,
     registered,
-    todayAttended,
+    todayRecord,
     hasVerifiedSelfAtt,
     language,
     currentUser?.id,
@@ -1509,10 +1511,8 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
             status={status}
             active={active}
             ended={ended}
-            sanghName={sanghName}
-            isOrganiser={isOrganiser}
             registered={registered}
-            todayAttended={todayAttended}
+            todayRecord={todayRecord}
             hasVerifiedSelfAtt={hasVerifiedSelfAtt}
             feedback={feedback}
             showShareBanner={showShareBanner}
@@ -1535,10 +1535,23 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
         return (
           <View style={[s.cardTop, item.isEmpty && s.cardSolo]}>
             <Text style={s.heading} accessibilityRole="header">{t('roster_title', { count: item.count })}</Text>
-            {active && (
-              <Text style={s.body} accessibilityLiveRegion="polite">
-                {t('present_total', { n: presentCount, total: item.count })}
-              </Text>
+            {canRecord && (
+              <>
+                <View style={{flexDirection:'row', alignItems:'center', justifyContent:'space-between'}}>
+                  {[-1, 0, 1].map(offset => {
+                    const date = new Date(Date.parse(rosterDate) + offset * 86400000).toISOString().slice(0, 10);
+                    return offset === 0
+                      ? <Text key={offset} style={s.rowTitle}>{formatDate(date, language)}</Text>
+                      : <SecondaryButton key={offset} title={offset < 0 ? '‹' : '›'}
+                          accessibilityLabel={formatDate(date, language)}
+                          disabled={date < v.startDate || date > lastDate || !!feedback?.busy}
+                          onPress={() => chooseDate(date)} />;
+                  })}
+                </View>
+                <Text style={s.body} accessibilityLiveRegion="polite">
+                  {t('present_total', { n: presentCount, total: item.count })}
+                </Text>
+              </>
             )}
             {item.isEmpty && <Text style={s.body}>{t('no_roster_body')}</Text>}
           </View>
@@ -1549,7 +1562,7 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
             person={item.person}
             isOrganiser={v.createdBy === item.person.id}
             isMe={item.person.id === currentUser?.id}
-            active={active}
+            canRecord={canRecord}
             ended={ended}
             attended={item.attended}
             hasRecord={item.hasRecord}
@@ -1603,10 +1616,8 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     status,
     active,
     ended,
-    sanghName,
-    isOrganiser,
     registered,
-    todayAttended,
+    todayRecord,
     hasVerifiedSelfAtt,
     feedback,
     showShareBanner,
@@ -1623,6 +1634,7 @@ export function AdminViharManageScreen({ viharId, justPublished = false, navigat
     handleCheckIn,
     handleRegister,
     confirmWithdrawSelf,
+    rosterDate, lastDate, canRecord,
     presentCount,
     currentUser?.id,
     currentUser?.role,

@@ -1,3 +1,4 @@
+import { validAttendanceDate } from '../../../src/data/attendanceDates.mjs';
 import { matchesStartCity } from '../../../src/data/cities.mjs';
 import { Hono } from 'hono';
 import { makeSql, snapshotResponse } from '../db.mjs';
@@ -69,7 +70,6 @@ participationRoutes.post('/register/withdraw', requireAuth, jsonBody(), async c 
   );
   const v = viharRes.results[0];
   check(v, 'This Vihar is no longer open.');
-  check(v.created_by !== actor.id, 'The organiser cannot withdraw from their own Vihar.');
   check(regRes.results[0], 'You are not registered for this Vihar.', 404);
   check(!verifiedRes.results[0], 'You cannot withdraw after your attendance is verified.');
 
@@ -168,13 +168,9 @@ participationRoutes.post(
     const [viharRes, regRes] = await measure(c, 'db', () =>
       db.batch([
         sql(
-          `SELECT id FROM vihars
-           WHERE id = ? AND approval_status = 'approved' AND status NOT IN ('cancelled', 'completed')
-             AND completed_at IS NULL
-             AND start_date <= ? AND end_date >= ?`,
+          `SELECT start_date,end_date,status,completed_at FROM vihars
+           WHERE id = ? AND approval_status = 'approved' AND status != 'cancelled'`,
           id,
-          today,
-          today,
         ),
         sql(
           `SELECT 1 FROM registrations r
@@ -185,7 +181,11 @@ participationRoutes.post(
         ),
       ]),
     );
-    check(viharRes.results[0], 'Attendance can only be marked during an active Vihar.');
+    const v = viharRes.results[0];
+    const date = body.date === undefined ? today : body.date;
+    check(v && (body.date !== undefined || (v.status !== 'completed' && !v.completed_at)) &&
+      validAttendanceDate(date, v.start_date, v.end_date, v.completed_at, today),
+      'Attendance can only be marked during an active Vihar.');
     check(regRes.results[0], 'Only approved registered people can be marked.');
 
     if (body.present) {
@@ -197,14 +197,14 @@ participationRoutes.post(
           uuid(),
           id,
           body.userId,
-          today,
+          date,
           actor.id,
           new Date().toISOString(),
         ).run(),
       );
     } else {
       await measure(c, 'db', () =>
-        sql('DELETE FROM attendance WHERE vihar_id = ? AND user_id = ? AND date = ?', id, body.userId, today).run(),
+        sql('DELETE FROM attendance WHERE vihar_id = ? AND user_id = ? AND date = ?', id, body.userId, date).run(),
       );
     }
     return snapshotResponse(c, actor, { id });

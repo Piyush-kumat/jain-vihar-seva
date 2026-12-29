@@ -1,3 +1,4 @@
+import { personalHistory } from '../store/indexes';
 import { rankSevaks } from '../data/rankings.mjs';
 import Text from '../components/AppText';
 import React, { useCallback, useMemo, useState } from 'react';
@@ -214,7 +215,9 @@ const PersonalHistoryRow = React.memo(function PersonalHistoryRow({
             color={attendance.verified ? COLORS.green : '#92400E'}
           />
           <Text style={[styles.verifiedText, !attendance.verified && styles.awaitingText]}>
-            {t(attendance.verified ? 'marked_present_word' : 'awaiting_admin')}
+            {t(attendance.registrationOnly
+              ? (attendance.ended ? 'no_verified_record' : 'registered_word')
+              : (attendance.verified ? 'marked_present_word' : 'awaiting_admin'))}
           </Text>
           {attendance.punctual && (
             <>
@@ -273,13 +276,8 @@ export function HistoryScreen({ goBack }) {
   const userId = currentUser?.id;
   const isAdmin = !!currentUser && canAdmin(currentUser.role);
 
-  const mine = useMemo(() => {
-    if (!userId) return [];
-    const raw = indexes?.attByUser
-      ? indexes.attByUser.get(userId) || []
-      : (state?.attendance || []).filter((a) => a.userId === userId);
-    return [...raw].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-  }, [indexes?.attByUser, state?.attendance, userId]);
+  const mine = useMemo(() => userId && indexes ? personalHistory(indexes, userId) : [], [indexes, userId]);
+  const attendedCount = indexes?.userCountsMap.get(userId)?.attended ?? 0;
 
   const community = useMemo(() => {
     if (!isAdmin) return [];
@@ -295,7 +293,7 @@ export function HistoryScreen({ goBack }) {
       {
         id: 'sec-mine',
         type: 'sectionHeader',
-        title: t('my_attendance_title', { count: mine.length }),
+        title: t('my_attendance_title', { count: attendedCount }),
         first: true,
       },
     ];
@@ -343,7 +341,7 @@ export function HistoryScreen({ goBack }) {
     }
 
     return list;
-  }, [mine, community, indexes?.viharsById, indexes?.usersById, viharById, userById, t]);
+  }, [mine, attendedCount, community, indexes?.viharsById, indexes?.usersById, viharById, userById, t]);
 
   const extraData = useMemo(
     () => ({ language, memberPhotoSource }),

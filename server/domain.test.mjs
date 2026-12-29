@@ -111,9 +111,9 @@ test('Derived status and the registration/attendance windows follow the Vihar da
   await h.start();
   const after = await h.call('state', admin.token);
   assert.equal(after.state.vihars.find(v => v.id === 'completed').status, 'completed');
-  // Creator backfill is idempotent across restarts: one row per approved Vihar.
+  // Restarting must never enroll a publisher.
   for (const id of ['planned', 'starts-today', 'ends-today', 'completed']) {
-    assert.equal(after.state.registrations.filter(r => r.viharId === id && r.userId === 'admin1').length, 1, id);
+    assert.equal(after.state.registrations.filter(r => r.viharId === id && r.userId === 'admin1').length, 0, id);
   }
   assert(after.state.attendance.some(a => a.viharId === 'open' && a.userId === 'member1' && a.date === today));
 });
@@ -180,6 +180,7 @@ test('Persisted duplicate, orphan, out-of-window and future rows are cleaned on 
       mkVihar('v-pending', { approvalStatus: 'pending', startDate: today, endDate: today }),
     ],
     registrations: [
+      { id: 'ra', userId: 'admin1', viharId: 'v-active', createdAt: today },
       { id: 'r1', userId: 'member1', viharId: 'v-active', createdAt: today },
       { id: 'r2', userId: 'member1', viharId: 'v-active', createdAt: today },
       { id: 'r3', userId: 'ghost', viharId: 'v-active', createdAt: today },
@@ -346,8 +347,8 @@ test('Member withdrawal and admin participant removal enforce parity rules and s
   for (const closed of ['missing', 'completed', 'cancelled', 'pending']) {
     assert.equal((await h.call('register/withdraw', member1.token, { viharId: closed }, 400)).error, 'This Vihar is no longer open.');
   }
-  assert.equal((await h.call('register/withdraw', superAdmin.token, { viharId: 'planned' }, 400)).error,
-    'The organiser cannot withdraw from their own Vihar.');
+  await h.call('register', superAdmin.token, {viharId:'planned'});
+  await h.call('register/withdraw', superAdmin.token, {viharId:'planned'});
   assert.equal((await h.call('register/withdraw', member1.token, { viharId: 'planned' }, 404)).error,
     'You are not registered for this Vihar.');
 
@@ -430,7 +431,7 @@ test('Member withdrawal and admin participant removal enforce parity rules and s
   assert.equal(hasReg(after, 'planned', 'member1'), false);
   assert.equal(hasReg(after, 'completed', 'member1'), true);
   for (const id of ['planned', 'active', 'completed']) {
-    assert.equal(hasReg(after, id, 'admin1'), true, id);
+    assert.equal(hasReg(after, id, 'admin1'), false, id);
   }
   assert.equal((await h.call('register/remove', stateAdmin.token, { viharId: 'planned', userId: 'admin1' }, 400)).error,
     'The organiser cannot be removed from their own Vihar.');

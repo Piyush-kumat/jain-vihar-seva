@@ -667,9 +667,9 @@ export function ProfileScreen({ navigate, admin = false, right, savedNotice = fa
   const stats = useMemo(() => {
     const counts = indexes?.userCountsMap?.get(user?.id);
     return [
-      ...(admin ? [['stat_published_word', indexes?.approvedVihars?.length ?? 0]] : []),
-      ['stat_joined_word', counts?.registered ?? 0],
-      ['stat_checkins_word', counts?.attended ?? 0],
+      ...(admin ? [['stat_published_word', indexes?.approvedVihars?.filter(v => v.createdBy === user?.id).length ?? 0]] : []),
+      ['registered_word', counts?.registered ?? 0],
+      ['attended_word', counts?.attended ?? 0],
     ];
   }, [admin, indexes, user?.id]);
 

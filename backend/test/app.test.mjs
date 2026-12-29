@@ -77,7 +77,8 @@ test('D1 signup, sign-out, sign-in, publishing, registration and check-in', asyn
     routeSegments:[{to:'Temple',km:1.24,pins}]};
   const created = await call('vihars',trip,admin.token);
   assert.deepEqual(created.state.vihars[0].routeSegments[0].pins,pins);
-  assert.equal(created.state.registrations[0].userId,admin.currentUserId);
+  assert.deepEqual(created.state.registrations,[]);
+  await call('register',{viharId:created.id},admin.token);
   await call('register',{viharId:created.id},other.token);
   const saved = await call('attendance',{viharId:created.id},other.token);
   assert.equal(saved.state.attendance.length,1);
@@ -359,6 +360,8 @@ test('member self-withdraw and admin participant removal', async t => {
   const active = await call('vihars',{...baseTrip,title:'Active Walk'},superAdmin.token);
   const planned = await call('vihars',{...baseTrip,title:'Planned Walk',startDate:tomorrow,endDate:tomorrow},superAdmin.token);
 
+  await call('register',{viharId:active.id},superAdmin.token);
+  await call('register',{viharId:planned.id},superAdmin.token);
   // Seed completed, cancelled and pending Vihars directly to test edge states.
   db.prepare(`INSERT INTO vihars(id,sangh_id,title,start_city,destination,start_date,end_date,status,approval_status,distance_km,created_by)
     VALUES('v-completed','SANGH001','Past Walk','Pune','Temple',?,?,'completed','approved',2,?)`).run(yesterday,yesterday,superAdmin.currentUserId);
@@ -381,8 +384,8 @@ test('member self-withdraw and admin participant removal', async t => {
     const err = await call('register/withdraw',{viharId:closed},sevak1.token,400);
     assert.equal(err.error,'This Vihar is no longer open.');
   }
-  assert.equal((await call('register/withdraw',{viharId:planned.id},superAdmin.token,400)).error,
-    'The organiser cannot withdraw from their own Vihar.');
+  await call('register/withdraw',{viharId:planned.id},superAdmin.token);
+  await call('register',{viharId:planned.id},superAdmin.token);
   assert.equal((await call('register/withdraw',{viharId:planned.id},sevak1.token,404)).error,
     'You are not registered for this Vihar.');
 
@@ -1568,6 +1571,7 @@ test('admin mark Vihar completed/reopen, completion guards, and registeredUserId
     routeSegments: [{ to: 'Derasar', km: 4 }],
   }, admin.token);
 
+  await call('register', { viharId: created.id }, admin.token);
   await call('register', { viharId: created.id }, member1.token);
   await call('attendance/admin', { viharId: created.id, userId: member1.currentUserId, present: true }, admin.token);
 
@@ -1599,6 +1603,14 @@ test('admin mark Vihar completed/reopen, completion guards, and registeredUserId
   await call('attendance', { viharId: created.id }, admin.token, 400);
   await call('attendance/admin', { viharId: created.id, userId: admin.currentUserId, present: true }, admin.token, 400);
 
+  const correction = {viharId:created.id,userId:admin.currentUserId,present:true,date:today};
+  await call('attendance/admin', correction, member1.token, 403);
+  await call('attendance/admin', {...correction,date:yesterday}, admin.token, 400);
+  await call('attendance/admin', correction, admin.token);
+  const fixed = await call('attendance/admin', {...correction,present:false}, admin.token);
+  assert.deepEqual(fixed.state.vihars.find(v=>v.id===created.id).presentUserIds,[member1.currentUserId]);
+  const history = await call('state',undefined,member1.token);
+  assert.equal(history.state.attendance.find(a=>a.viharId===created.id).verified,true);
   // Reopen via parameterized route POST /vihars/:id/complete with { completed: false }
   const reopened = await call(`vihars/${created.id}/complete`, { completed: false }, admin.token);
   const reopenedVihar = reopened.state.vihars.find(v => v.id === created.id);

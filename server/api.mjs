@@ -1,3 +1,4 @@
+import { validAttendanceDate } from '../src/data/attendanceDates.mjs';
 import { matchesStartCity } from '../src/data/cities.mjs';
 import { regionSet } from '../src/data/regions.mjs';
 import { day, check, field, viharData } from '../backend/src/rules.mjs';
@@ -92,16 +93,6 @@ export function createApi(directory) {
   }
   state.registrations = nextRegistrations;
   const today = day();
-  for (const v of state.vihars) {
-    if (v.approvalStatus === 'approved' && matchesStartCity(users.get(v.createdBy)?.city, v.startCity)) {
-      const key = pairKey(v.id, v.createdBy);
-      if (!registered.has(key)) {
-        state.registrations.push({ userId: v.createdBy, viharId: v.id, id: randomUUID(), createdAt: today });
-        registered.add(key);
-        repaired = true;
-      }
-    }
-  }
   const seen = new Set();
   const nextAttendance = [];
   for (const row of state.attendance) {
@@ -495,11 +486,7 @@ export function createApi(directory) {
       } else {
         id = randomUUID();
         state.vihars = state.vihars.slice();
-        state.registrations = state.registrations.slice();
         state.vihars.unshift({ ...data, id, approvalStatus: 'approved', createdBy: actor.id });
-        if (matchesStartCity(actor.city, data.startCity)) {
-          state.registrations.push({ id: randomUUID(), userId: actor.id, viharId: id, createdAt: day() });
-        }
       }
     } else if (
       route === 'POST /vihars/complete' ||
@@ -552,11 +539,12 @@ export function createApi(directory) {
       check(typeof viharId === 'string' && viharId.trim() && viharId.length <= 100, 'Choose a Vihar.');
       check(typeof userId === 'string' && userId.trim() && userId.length <= 100, 'Choose a member.');
       check(typeof present === 'boolean', 'Choose whether the member is present.');
-      const date = day();
+      const date = body.date === undefined ? day() : body.date;
       const v = state.vihars.find(v => v.id === viharId && v.approvalStatus === 'approved' && v.status !== 'cancelled');
       check(v, 'Vihar not found.', 404);
       check(
-        v.status !== 'completed' && !v.completedAt && v.startDate <= date && v.endDate >= date,
+        (body.date !== undefined || (v.status !== 'completed' && !v.completedAt)) &&
+          validAttendanceDate(date, v.startDate, v.endDate, v.completedAt, day()),
         'Attendance can only be marked during an active Vihar.',
       );
       const found = profiles.get(userId);
@@ -658,7 +646,6 @@ export function createApi(directory) {
           v.endDate >= day(),
       );
       check(v, 'This Vihar is no longer open.');
-      check(v.createdBy !== actor.id, 'The organiser cannot withdraw from their own Vihar.');
       const matches = row => row.viharId === v.id && row.userId === actor.id;
       check(state.registrations.some(matches), 'You are not registered for this Vihar.', 404);
       check(!state.attendance.some(a => matches(a) && a.verified === true), 'You cannot withdraw after your attendance is verified.');

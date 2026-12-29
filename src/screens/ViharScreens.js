@@ -395,16 +395,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
   );
   const todayRec = v && userId ? indexes?.attByViharUserDate?.get(`${v.id}:${userId}:${today}`) : undefined;
   const hasVerifiedAtt = !!(v && userId && indexes?.verifiedViharUserKeys?.has(`${v.id}:${userId}`));
-  const myPresentOnVihar = !!(
-    v &&
-    userId &&
-    (hasVerifiedAtt || (Array.isArray(v.presentUserIds) && v.presentUserIds.includes(userId)))
-  );
-  const canDownloadCard = !!(
-    v &&
-    currentUser &&
-    (myPresentOnVihar || (ended && registered) || admin)
-  );
+  const canDownloadCard = hasVerifiedAtt;
 
   const presentIdSet = useMemo(() => {
     const set = new Set();
@@ -773,7 +764,6 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
     const totalKm = v.distanceKm;
     const isErrorMsg = feedback && !feedback.ok;
     const isOkMsg = feedback && feedback.ok && !feedback.busy && !!feedback.message;
-    const isOrganiser = !!v.createdBy && v.createdBy === userId;
     const sadhuName = String(v.sadhuName || '').trim();
     const hasSadhu = !!(sadhuName || v.sadhuCount > 0);
     const sadhviName = String(v.sadhviName || '').trim();
@@ -924,12 +914,6 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
           {isOkMsg && <Text accessibilityLiveRegion="polite" style={styles.feedbackOk}>{feedback.message}</Text>}
           {ended ? <Text style={styles.body}>{t('ended_body')}</Text> : registered ? (
             <>
-              {isOrganiser && (
-                <View style={styles.doneRow}>
-                  <Ionicons accessible={false} name="shield-checkmark-outline" size={26} color={COLORS.primaryDeep} />
-                  <Text style={styles.body}>{t('organiser_auto_body')}</Text>
-                </View>
-              )}
               <View style={styles.doneRow}>
                 <Ionicons accessible={false} name="checkmark-circle" size={26} color={COLORS.green} />
                 <Text accessibilityLiveRegion="polite" style={styles.body}>{t('you_registered_body')}</Text>
@@ -959,7 +943,7 @@ export function ViharDetailScreen({ viharId, navigate, goBack }) {
                   style={styles.bigButton}
                 />
               )}
-              {!isOrganiser && !hasVerifiedAtt && (
+              {!hasVerifiedAtt && (
                 <SecondaryButton
                   danger
                   icon="exit-outline"
